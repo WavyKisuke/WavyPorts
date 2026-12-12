@@ -30663,7 +30663,7 @@ static void clear_ds_tri(const p_clear_ds *c) {
 // ---- Memory-pressure response (iOS kills an app at its footprint limit, 3.07 GB on an iPhone 15, usually without a warning the app can act on) ----
 // Triggers, which only set a request: the system's memory-pressure source (warn / critical), UIApplicationDidReceiveMemoryWarning (front_ios.m, mtl_mem_pressure_request), and a watermark on os_proc_available_memory()
 // sampled every 30 frames by the present thread (mtl_mem_pressure_tick). The request is carried out at the next submission's start (mtl_sub_begin, the submit thread: nothing is encoded, and the tables below are only
-// written there). Tier 1 (headroom under 300 MB): the ghost table of finalized transient render targets (BotW fills its 512 entries) is cut to 64 entries, spare textures of re-uploaded packaged textures are dropped, the GPU is
+// written there). Tier 1 (headroom under 600 MB; tier 2 under 300 MB): the ghost table of finalized transient render targets (BotW fills its 512 entries) is cut to 64 entries, spare textures of re-uploaded packaged textures are dropped, the GPU is
 // waited for once so swapped-out staging blocks and the deferred releases go, the view cache is emptied, malloc returns its free pages. The shared textures nothing resolves to any more go too (idle for 64 submissions; 16 in tier 2, which also drops the staging slots' own blocks). Measured on the Mac (BotW, shrine, frame 6,000): the 448 dropped ghost entries are freed (14 stay alive), but Metal's allocated size does not move for them, and the whole trim returned about 10 MB; the response is a safety
 // valve, not a fix for the creep. Normally nothing runs and the ghost table keeps its full size; while short of memory it is held at 64 (until headroom is back above 600 MB).
 // Test switches (Mac): DM_MEM_TRIM=<frame>:<tier>[,...] requests tiers at frames, DM_MEM_HEADROOM=<MB> stands in for os_proc_available_memory()
@@ -30691,7 +30691,7 @@ void mtl_mem_pressure_tick(uint64_t frame) {   // the present thread, every fram
     if (frame % 30) return;
     long h = mp_headroom_mb();
     if (h >= 0) {
-        int tier = h < 150 ? 2 : h < 300 ? 1 : 0;
+        int tier = h < 300 ? 2 : h < 600 ? 1 : 0;
         if (tier && (tier > g_mp_last_tier || frame - g_mp_last_frame >= 300)) mtl_mem_pressure_request(tier, MP_WATER);
         if (h < 450) g_mp_hold_until = frame + 900;   // still short: keep the ghost table small
         if (!tier && g_mp_pressured && h >= 600 && frame >= g_mp_hold_until) { pthread_mutex_lock(&g_smu); own_ghost_limit_set_locked(NGHOST); pthread_mutex_unlock(&g_smu); g_mp_pressured = 0; g_mp_last_tier = 0; MLOG("memory pressure over: headroom %ld MB, the ghost table is back to %d entries (frame %llu)", h, (int)NGHOST, (unsigned long long)frame); }
