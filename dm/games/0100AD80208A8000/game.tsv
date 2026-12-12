@@ -19,7 +19,7 @@ zip_store	.pak:.ttf:.txt:.ucas:.utoc:.metallib
 mem_reserve	0x140000000
 mem_alias	0x118000000
 mem_stack	0x10000000
-app_pool	0xCD500000
+app_pool	0x9C400000
 sys_resource	0x1000000
 
 shader_groups	ShaderArchive-Global-=global ShaderArchive-=game
