@@ -29,6 +29,19 @@ jobs:
         with:
           persist-credentials: false
 
+      # Restore the offline shader compiler cache before the build. The build script
+      # keeps the persistent CAS and finished iOS libraries under <id>_build/shader/.
+      - name: Restore Hinokami 2 shader cache
+        id: shader-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ${{ runner.temp }}/hinokami2-build/0100AD80208A8000_build/shader/cache
+            ${{ runner.temp }}/hinokami2-build/0100AD80208A8000_build/shader/ios
+          key: hinokami2-shaders-v1-${{ runner.os }}-xcode27-${{ hashFiles('dm/gfx/tools/dmsh_chain.lock') }}
+          restore-keys: |
+            hinokami2-shaders-v1-${{ runner.os }}-xcode27-
+
       - name: Reclaim runner disk space
         run: |
           set -euo pipefail
@@ -270,6 +283,17 @@ jobs:
             --keep-extracted \
             --out "$RUNNER_TEMP/output/Hinokami2-base-v0.ipa" \
             --progress lines
+
+      # Save even after a failed build: dmsh_build.py leaves completed shader work
+      # in its CAS, so a later run can continue instead of recompiling everything.
+      - name: Save Hinokami 2 shader cache
+        if: always() && steps.shader-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ${{ runner.temp }}/hinokami2-build/0100AD80208A8000_build/shader/cache
+            ${{ runner.temp }}/hinokami2-build/0100AD80208A8000_build/shader/ios
+          key: hinokami2-shaders-v1-${{ runner.os }}-xcode27-${{ hashFiles('dm/gfx/tools/dmsh_chain.lock') }}
 
       - name: Verify IPA (if present)
         if: always()
