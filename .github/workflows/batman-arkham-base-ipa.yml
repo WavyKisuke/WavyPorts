@@ -172,8 +172,16 @@ jobs:
               else:
                   click_target = control
 
-              # Collect the API response before the click. Do not assume that
-              # the server chooser request is the only network activity.
+              # The share page's inline handler exposes the real file UUID.
+              # The public share code (dNntYz1N) is NOT the API file ID.
+              onclick = await click_target.get_attribute("onclick") or ""
+              file_match = re.search(r"handleDownload\\(['\\\"]([^'\\\"]+)", onclick)
+              file_id = file_match.group(1) if file_match else url.rstrip("/").split("/")[-1]
+              print(f"{label}: frontend file ID from Download handler: {file_id}")
+
+              # Collect the API response before triggering the handler. Some
+              # DropDrive pages incorrectly leave this button disabled even
+              # though its inline handleDownload handler is populated.
               server_response_future = asyncio.get_running_loop().create_future()
               observed_responses = []
 
@@ -191,7 +199,11 @@ jobs:
                   f"{label}: clicking Download element: "
                   f"{(await click_target.evaluate('(el) => el.outerHTML'))[:1000]}"
               )
-              await click_target.click(timeout=30000)
+              await click_target.evaluate("""el => {
+                  el.disabled = false;
+                  el.removeAttribute('disabled');
+                  el.click();
+              }""")
 
               try:
                   server_response = await asyncio.wait_for(
@@ -219,7 +231,6 @@ jobs:
               # Do not guess the follow-up route. Select a server in the real
               # chooser and capture the exact download API request made by the
               # current DropDrive frontend (this also avoids stale bundle paths).
-              file_id = url.rstrip("/").split("/")[-1]
               servers = server_data.get("servers", [])
               if not servers:
                   raise RuntimeError(
