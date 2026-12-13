@@ -1,0 +1,170 @@
+name: Batman Arkham Asylum base-only iPhone IPA
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - batman-base-dropdrive-ipa
+    paths:
+      - .github/workflows/batman-arkham-base-ipa.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: batman-base-dropdrive-ipa
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Download Batman base game and build IPA
+    runs-on: xcode-27
+    timeout-minutes: 360
+    env:
+      GAME_TITLE_ID: "0100E870163CA000"
+      DM_NO_BC_ASTC: "all"
+      DMSH_TARGETS: "ios"
+      PYTHONUNBUFFERED: "1"
+
+    steps:
+      - name: Check out no-BC source
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Reclaim runner disk space
+        run: |
+          set -euo pipefail
+          echo "Disk space before cleanup:"
+          df -h /
+          sudo rm -rf \
+            "$HOME/Library/Developer/Xcode/DerivedData" \
+            "$HOME/Library/Developer/Xcode/Archives" \
+            "$HOME/Library/Developer/Xcode/iOS DeviceSupport" \
+            "$HOME/Library/Developer/Xcode/DocumentationCache" \
+            "$HOME/Library/Developer/CoreSimulator/Devices" \
+            "$HOME/Library/Developer/CoreSimulator/Caches" \
+            "$HOME/Library/Caches/org.swift.swiftpm" \
+            "$HOME/Library/Caches/Homebrew" \
+            "/Library/Developer/CoreSimulator/Profiles/Runtimes" \
+            "/Library/Developer/CoreSimulator/Caches"
+          xcrun simctl delete unavailable 2>/dev/null || true
+          brew cleanup -s 2>/dev/null || true
+          echo "Disk space after cleanup:"
+          df -h /
+
+      - name: Check Xcode and Metal toolchain
+        run: |
+          set -euo pipefail
+          sw_vers
+          xcodebuild -version
+          xcodebuild -showsdks
+          xcodebuild -downloadComponent MetalToolchain
+          df -h "$RUNNER_TEMP"
+
+      - name: Install build dependencies
+        run: |
+          set -euo pipefail
+          brew install python@3.12 xcodegen zstd glslang
+          BASE_PY="$(brew --prefix python@3.12)/bin/python3.12"
+          "$BASE_PY" -m venv "$RUNNER_TEMP/batman-venv"
+          PY="$RUNNER_TEMP/batman-venv/bin/python"
+          "$PY" -m pip install --upgrade pip
+          "$PY" -m pip install lz4 "capstone>=5,<6" fonttools nsz zbic "backports.zstd; python_version < '3.14'"
+          "$PY" -m pip cache purge || true
+          brew cleanup -s || true
+          rm -rf "$HOME/Library/Caches/pip" "$HOME/Library/Caches/Homebrew"
+          echo "PYTHON_BIN=$PY" >> "$GITHUB_ENV"
+          df -h "$RUNNER_TEMP"
+
+      - name: Download Batman base NSP and prod.keys from DropDrive
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/batman-input" "$RUNNER_TEMP/output"
+          NSP="$RUNNER_TEMP/batman-input/Batman-Arkham-Asylum-base-v0.nsp"
+          KEYS="$RUNNER_TEMP/batman-input/prod.keys"
+          NSP_URL="https://dropdrive.rip/d/dNntYz1N"
+          KEYS_URL="https://dropdrive.rip/d/jZXSCTbl"
+
+          echo "Downloading Batman base game share..."
+          curl --fail --location --show-error \
+            --connect-timeout 60 --max-time 21600 \
+            --retry 5 --retry-all-errors --retry-delay 10 \
+            --output "$NSP" "$NSP_URL"
+
+          echo "Validating NSP container header and size..."
+          test -s "$NSP"
+          NSP_BYTES="$(stat -f%z "$NSP")"
+          MAGIC="$(head -c 4 "$NSP")"
+          if [ "$MAGIC" != "PFS0" ]; then
+            echo "::error::The DropDrive Batman link did not return an NSP/PFS0 file."
+            echo "Response size: $NSP_BYTES bytes"
+            echo "Response file type:"
+            file "$NSP" || true
+            echo "The share may be returning an HTML download page or access challenge."
+            exit 1
+          fi
+          if [ "$NSP_BYTES" -lt 1000000000 ]; then
+            echo "::error::Batman download is unexpectedly small ($NSP_BYTES bytes); refusing to build from an incomplete file."
+            exit 1
+          fi
+          echo "Verified Batman NSP: $NSP_BYTES bytes (PFS0)."
+
+          echo "Downloading prod.keys share (contents will not be printed)..."
+          curl --fail --location --show-error \
+            --connect-timeout 60 --max-time 600 \
+            --retry 5 --retry-all-errors --retry-delay 5 \
+            --output "$KEYS" "$KEYS_URL"
+          test -s "$KEYS"
+          if head -c 32 "$KEYS" | grep -qiE '<!doctype|<html|access denied'; then
+            echo "::error::The prod.keys link returned an HTML page, not a key file."
+            exit 1
+          fi
+          chmod 600 "$KEYS"
+          echo "prod.keys downloaded; file contents were not displayed."
+          echo "Available disk space after download:"
+          df -h "$RUNNER_TEMP"
+
+      - name: Build unsigned iPhone IPA (base game only, v0)
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/batman-build" "$RUNNER_TEMP/output"
+          "$PYTHON_BIN" scripts/build_ipa_from_nsp.py \
+            "$RUNNER_TEMP/batman-input" \
+            --keys "$RUNNER_TEMP/batman-input/prod.keys" \
+            --package v0 \
+            --platform ios \
+            --build-root "$RUNNER_TEMP/batman-build" \
+            --gpu none \
+            --allow-other-metal \
+            --romfs separate \
+            --keep-extracted \
+            --out "$RUNNER_TEMP/output/Batman-Arkham-Asylum-iPhone-base-v0.ipa" \
+            --progress lines
+
+      - name: Verify IPA
+        if: always()
+        run: |
+          set -uo pipefail
+          IPA="$RUNNER_TEMP/output/Batman-Arkham-Asylum-iPhone-base-v0.ipa"
+          if [ ! -s "$IPA" ]; then
+            echo "::warning::IPA was not produced; inspect the earlier failed step."
+            exit 0
+          fi
+          if ! unzip -t "$IPA" | tail -3; then
+            echo "::error::IPA archive verification failed."
+            exit 1
+          fi
+          shasum -a 256 "$IPA"
+          ls -lh "$IPA"
+
+      - name: Upload Batman base-only IPA artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Batman-Arkham-Asylum-iPhone-base-v0
+          path: ${{ runner.temp }}/output/Batman-Arkham-Asylum-iPhone-base-v0.ipa
+          if-no-files-found: warn
+          compression-level: 0
+          retention-days: 7
