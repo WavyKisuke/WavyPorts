@@ -185,53 +185,59 @@ jobs:
               server_data = await api_response.json()
               print(f"{label}: DropDrive server API JSON: {server_data!r}")
 
-              # Some DropDrive deployments return a direct URL per server;
-              # others return nested server objects. Prefer explicit URL fields.
-              def collect_download_urls(value, key=""):
-                  found = []
-                  if isinstance(value, dict):
-                      for k, v in value.items():
-                          found.extend(collect_download_urls(v, str(k).lower()))
-                  elif isinstance(value, list):
-                      for item in value:
-                          found.extend(collect_download_urls(item, key))
-                  elif isinstance(value, str) and value.startswith(("https://", "http://")):
-                      if any(token in key for token in ("url", "download", "link", "href")):
-                          found.append(value)
-                  return found
+              # The server API returns CDN origins and opaque server IDs, not
+              # downloadable file URLs. Inspect the page's own frontend bundle
+              # for the exact follow-up endpoint and expose the server chooser DOM.
+              print(f"{label}: server API URL: {server_api}")
+              print(f"{label}: server entries: {server_data.get('servers', [])!r}")
+              script_urls = await page.locator("script[src]").evaluate_all(
+                  "(nodes) => nodes.map(node => node.src)"
+              )
+              needles = (
+                  "download-servers", "downloadServers", "server_id",
+                  "serverId", "download-file", "downloadFile",
+                  "download_url", "downloadUrl"
+              )
+              for script_url in script_urls:
+                  try:
+                      script_response = await context.request.get(script_url, timeout=30000)
+                      if not script_response.ok:
+                          continue
+                      source = await script_response.text()
+                      matches = []
+                      for needle in needles:
+                          start = 0
+                          while True:
+                              pos = source.find(needle, start)
+                              if pos < 0:
+                                  break
+                              matches.append((pos, needle))
+                              start = pos + len(needle)
+                      if matches:
+                          print(f"{label}: frontend bundle references in {script_url}:")
+                          for pos, needle in matches[:12]:
+                              print(f"  {needle}: {source[max(0,pos-350):pos+650]}")
+                  except Exception as exc:
+                      print(f"{label}: could not inspect script {script_url}: {exc}")
 
-              download_urls = list(dict.fromkeys(collect_download_urls(server_data)))
-              if download_urls:
-                  last_error = None
-                  for candidate_url in download_urls:
-                      try:
-                          transfer = await context.request.get(
-                              candidate_url, timeout=240000,
-                              headers={"Referer": url},
-                          )
-                          if not transfer.ok:
-                              raise RuntimeError(f"HTTP {transfer.status}")
-                          payload = await transfer.body()
-                          if len(payload) < 1024:
-                              raise RuntimeError(f"response too small ({len(payload)} bytes)")
-                          Path(destination).write_bytes(payload)
-                          print(f"{label}: downloaded directly from API URL ({len(payload)} bytes).")
-                          break
-                      except Exception as exc:
-                          last_error = exc
-                  else:
-                      raise RuntimeError(
-                          f"{label}: all API-provided download URLs failed: {last_error}"
-                      )
-              else:
-                  # Preserve the complete response shape in the Actions log so
-                  # the exact server-token/download handshake can be implemented
-                  # without guessing at undocumented endpoint parameters.
-                  raise RuntimeError(
-                      f"{label}: API returned a server list but no direct download URL. "
-                      f"API JSON: {server_data!r}; API URL: {server_api}; "
-                      f"page URL: {page.url}; responses: {responses[-30:]}"
-                  )
+              dom_state = await page.evaluate("""() => ({
+                url: location.href,
+                text: document.body?.innerText?.slice(0, 5000) || "",
+                controls: [...document.querySelectorAll('button,[role="button"],a,[role="option"]')]
+                  .map(el => ({
+                    tag: el.tagName, text: (el.innerText || el.textContent || "").trim().slice(0,160),
+                    aria: el.getAttribute("aria-label"),
+                    role: el.getAttribute("role"),
+                    testid: el.getAttribute("data-testid"),
+                    id: el.id, html: el.outerHTML.slice(0,500)
+                  })).slice(0,100)
+              })""")
+              print(f"{label}: post-chooser DOM: {dom_state!r}")
+              raise RuntimeError(
+                  f"{label}: DropDrive returned CDN server IDs but no direct file URL. "
+                  f"Frontend route and chooser diagnostics were logged above. "
+                  f"Server API JSON: {server_data!r}; responses: {responses[-40:]}"
+              )
 
               size = Path(destination).stat().st_size
               print(f"{label} downloaded: {size} bytes")
