@@ -117,25 +117,40 @@ jobs:
               if response:
                   print(f"{label} share HTTP status: {response.status}")
               await page.locator("body").wait_for()
-              await page.wait_for_timeout(1200)
+
+              # DropDrive renders share metadata asynchronously. Wait for the
+              # actual filename rather than guessing how long its API will take.
+              try:
+                  await page.wait_for_function(
+                      """expected => document.body &&
+                      document.body.innerText.toLowerCase().includes(expected.toLowerCase())""",
+                      arg=expected_name,
+                      timeout=180000,
+                      polling=1000,
+                  )
+              except Exception as exc:
+                  body = await page.locator("body").inner_text()
+                  raise RuntimeError(
+                      f"{label} share did not finish loading the expected file within 180 seconds. "
+                      f"Page URL: {page.url}; title: {await page.title()}; page text: {body[:2500]}"
+                  ) from exc
 
               body = await page.locator("body").inner_text()
-              if expected_name.lower() not in body.lower():
-                  raise RuntimeError(
-                      f"{label} share page did not contain expected file name "
-                      f"{expected_name!r}. Page text: {body[:2500]}"
-                  )
+              print(f"{label}: expected file metadata loaded.")
 
-              # The file name is informational text, not a clickable row. The
-              # actual action on DropDrive's public share page is the Download control.
-              controls = page.get_by_text(re.compile(r"^\s*download\s*$", re.I))
-              count = await controls.count()
-              if count == 0:
+              # The filename is informational text, not a clickable row.
+              # Wait for DropDrive to render its real Download control.
+              controls = page.get_by_text(re.compile(r"^\\s*download\\s*$", re.I))
+              try:
+                  await controls.first.wait_for(state="visible", timeout=60000)
+              except Exception:
                   controls = page.get_by_role("button", name=re.compile("download", re.I))
-                  count = await controls.count()
-              if count == 0:
-                  controls = page.locator("a").filter(has_text=re.compile("download", re.I))
-                  count = await controls.count()
+                  try:
+                      await controls.first.wait_for(state="visible", timeout=30000)
+                  except Exception:
+                      controls = page.locator("a").filter(has_text=re.compile("download", re.I))
+                      await controls.first.wait_for(state="visible", timeout=30000)
+              count = await controls.count()
               if count == 0:
                   raise RuntimeError(
                       f"{label}: file is listed, but no Download control was found. "
