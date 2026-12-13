@@ -2,6 +2,11 @@ name: Batman Arkham Asylum base-only iPhone IPA
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - batman-base-dropdrive-ipa
+    paths:
+      - .github/workflows/batman-arkham-base-ipa.yml
 
 permissions:
   contents: read
