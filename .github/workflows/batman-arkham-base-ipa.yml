@@ -77,15 +77,15 @@ jobs:
           echo "PYTHON_BIN=$PY" >> "$GITHUB_ENV"
           df -h "$RUNNER_TEMP"
 
-      - name: Download Batman base NSP and prod.keys from DropDrive shares
+      - name: Download shared DropDrive folder archive
         shell: bash
+        timeout-minutes: 45
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/batman-input" "$RUNNER_TEMP/output"
-          export NSP="$RUNNER_TEMP/batman-input/Batman-Arkham-Asylum-base-v0.nsp"
-          export KEYS="$RUNNER_TEMP/batman-input/prod.keys"
-          export NSP_URL="https://dropdrive.rip/d/dNntYz1N"
-          export KEYS_URL="https://dropdrive.rip/d/jZXSCTbl"
+          export ARCHIVE="$RUNNER_TEMP/dropdrive-folder.zip"
+          export INPUT_DIR="$RUNNER_TEMP/batman-input"
+          export FOLDER_URL="https://dropdrive.rip/f/KN5n3pmc"
 
           "$PYTHON_BIN" - <<'PY'
           import asyncio
@@ -94,275 +94,146 @@ jobs:
           from pathlib import Path
           from playwright.async_api import async_playwright
 
-          async def download_share(browser, url, destination, label, expected_name):
-              context = await browser.new_context(accept_downloads=True)
-              page = await context.new_page()
-              downloads = []
-              responses = []
-
-              page.on("download", lambda item: downloads.append(item))
-              page.on("response", lambda response: responses.append({
-                  "status": response.status,
-                  "url": response.url.split("?")[0],
-                  "type": response.headers.get("content-type", ""),
-                  "disposition": response.headers.get("content-disposition", "")
-              }) if (
-                  "download" in response.url.lower()
-                  or "application/octet-stream" in response.headers.get("content-type", "").lower()
-                  or "attachment" in response.headers.get("content-disposition", "").lower()
-              ) else None)
-
-              print(f"Opening {label} share: {url}")
-              response = await page.goto(url, wait_until="domcontentloaded", timeout=120000)
-              if response:
-                  print(f"{label} share HTTP status: {response.status}")
-              await page.locator("body").wait_for()
-
-              # DropDrive renders share metadata asynchronously. Wait for the
-              # actual filename rather than guessing how long its API will take.
-              try:
-                  await page.wait_for_function(
-                      """expected => document.body &&
-                      document.body.innerText.toLowerCase().includes(expected.toLowerCase())""",
-                      arg=expected_name,
-                      timeout=180000,
-                      polling=1000,
-                  )
-              except Exception as exc:
-                  body = await page.locator("body").inner_text()
-                  raise RuntimeError(
-                      f"{label} share did not finish loading the expected file within 180 seconds. "
-                      f"Page URL: {page.url}; title: {await page.title()}; page text: {body[:2500]}"
-                  ) from exc
-
-              body = await page.locator("body").inner_text()
-              print(f"{label}: expected file metadata loaded.")
-
-              # The filename is informational text, not a clickable row.
-              # DropDrive first opens a server chooser; selecting a server is
-              # a separate action that actually starts the file transfer.
-              controls = page.get_by_text(re.compile(r"^\s*download\s*$", re.I))
-              try:
-                  await controls.first.wait_for(state="visible", timeout=60000)
-              except Exception:
-                  controls = page.get_by_role("button", name=re.compile("download", re.I))
-                  try:
-                      await controls.first.wait_for(state="visible", timeout=30000)
-                  except Exception:
-                      controls = page.locator("a").filter(has_text=re.compile("download", re.I))
-                      await controls.first.wait_for(state="visible", timeout=30000)
-              count = await controls.count()
-              if count == 0:
-                  raise RuntimeError(
-                      f"{label}: file is listed, but no Download control was found. "
-                      f"Page text: {body[:2500]}"
-                  )
-
-              print(f"{label}: found {count} Download control(s); opening server chooser.")
-              control = controls.last
-              await control.scroll_into_view_if_needed(timeout=15000)
-
-              # The visible label can be a nested span. Click its nearest
-              # interactive ancestor so the site's actual handler receives it.
-              clickable = control.locator(
-                  "xpath=ancestor-or-self::*[self::button or @role='button' or self::a][1]"
-              )
-              if await clickable.count():
-                  click_target = clickable.first
-              else:
-                  click_target = control
-
-              # The share page's inline handler exposes the real file UUID.
-              # The public share code (dNntYz1N) is NOT the API file ID.
-              onclick = await click_target.get_attribute("onclick") or ""
-              file_match = re.search(r"handleDownload\(['\"]([^'\"]+)", onclick)
-              file_id = file_match.group(1) if file_match else url.rstrip("/").split("/")[-1]
-              print(f"{label}: frontend file ID from Download handler: {file_id}")
-
-              # Collect the API response before triggering the handler. Some
-              # DropDrive pages incorrectly leave this button disabled even
-              # though its inline handleDownload handler is populated.
-              server_response_future = asyncio.get_running_loop().create_future()
-              observed_responses = []
-
-              def capture_server_response(resp):
-                  observed_responses.append({
-                      "status": resp.status,
-                      "url": resp.url,
-                      "content_type": resp.headers.get("content-type", ""),
-                  })
-                  if "/download-servers" in resp.url and not server_response_future.done():
-                      server_response_future.set_result(resp)
-
-              page.on("response", capture_server_response)
-              print(
-                  f"{label}: clicking Download element: "
-                  f"{(await click_target.evaluate('(el) => el.outerHTML'))[:1000]}"
-              )
-              await click_target.evaluate("""el => {
-                  el.disabled = false;
-                  el.removeAttribute('disabled');
-                  el.click();
-              }""")
-
-              try:
-                  server_response = await asyncio.wait_for(
-                      server_response_future, timeout=60000
-                  )
-              except asyncio.TimeoutError as exc:
-                  chooser_text = (await page.locator("body").inner_text())[:3000]
-                  raise RuntimeError(
-                      f"{label}: Download click did not produce a /download-servers "
-                      f"response. Page URL: {page.url}; observed responses: "
-                      f"{observed_responses[-20:]!r}; page text: {chooser_text!r}"
-                  ) from exc
-              finally:
-                  page.remove_listener("response", capture_server_response)
-              server_api = server_response.url
-              if not server_response.ok:
-                  raise RuntimeError(
-                      f"{label}: download-servers API returned HTTP "
-                      f"{server_response.status}: {server_api}"
-                  )
-              server_data = await server_response.json()
-              print(f"{label}: confirmed server API: {server_api}")
-              print(f"{label}: DropDrive server API JSON: {server_data!r}")
-
-              # Do not guess the follow-up route. Select a server in the real
-              # chooser and capture the exact download API request made by the
-              # current DropDrive frontend (this also avoids stale bundle paths).
-              servers = server_data.get("servers", [])
-              if not servers:
-                  raise RuntimeError(
-                      f"{label}: download-servers returned no servers: {server_data!r}"
-                  )
-
-              download_url = None
-              token_errors = []
-              for server in servers:
-                  server_id = server.get("id") or server.get("serverId")
-                  server_name = server.get("name") or str(server_id or "unknown")
-                  if not server_id:
-                      token_errors.append(f"{server_name}: missing server ID")
-                      continue
-
-                  # Server names are rendered by the chooser. The click invokes
-                  # the frontend's own request with its required method/body.
-                  server_option = page.get_by_text(server_name, exact=True).last
-                  try:
-                      await server_option.wait_for(state="visible", timeout=15000)
-                      async with page.expect_response(
-                          lambda response: (
-                              f"/api/files/{file_id}/" in response.url
-                              and "download" in response.url.lower()
-                          ),
-                          timeout=60000,
-                      ) as download_api_info:
-                          await server_option.click(timeout=30000)
-
-                      download_api_response = await download_api_info.value
-                      confirmed_endpoint = download_api_response.url
-                      print(
-                          f"{label}: frontend selected {server_name}; "
-                          f"confirmed endpoint: {confirmed_endpoint}; "
-                          f"HTTP {download_api_response.status}"
-                      )
-                      if not download_api_response.ok and download_api_response.status not in (301, 302, 303, 307, 308):
-                          token_errors.append(
-                              f"{server_name}: {confirmed_endpoint} returned "
-                              f"HTTP {download_api_response.status}"
-                          )
-                          continue
-
-                      location = download_api_response.headers.get("location")
-                      try:
-                          download_data = await download_api_response.json()
-                      except Exception:
-                          download_data = {}
-
-                      candidate = (
-                          download_data.get("downloadUrl")
-                          or download_data.get("download_url")
-                          or download_data.get("url")
-                          or (download_data.get("data") or {}).get("downloadUrl")
-                          or location
-                      )
-                      if candidate:
-                          from urllib.parse import urljoin
-                          download_url = urljoin(page.url, candidate)
-                          break
-
-                      token_errors.append(
-                          f"{server_name}: {confirmed_endpoint} returned no "
-                          f"download URL; response={download_data!r}"
-                      )
-                  except Exception as exc:
-                      token_errors.append(f"{server_name}: {exc}")
-                      continue
-
-              if not download_url:
-                  raise RuntimeError(
-                      f"{label}: no downloadable URL returned by DropDrive; "
-                      f"server response: {server_data!r}; token attempts: {token_errors!r}"
-                  )
-
-              # Only wait for the browser download once a valid token URL exists;
-              # this preserves the useful token/API error if every server fails.
-              async with page.expect_download(timeout=600000) as download_info:
-                  await page.goto(download_url, wait_until="commit", timeout=120000)
-
-              download = await download_info.value
-              await download.save_as(destination)
-              failure = await download.failure()
-              if failure:
-                  raise RuntimeError(f"{label}: download failed: {failure}")
-
-              size = Path(destination).stat().st_size
-              print(f"{label} downloaded: {size} bytes")
-              print(f"{label} download response details: {responses[-10:]}")
-              await context.close()
-
           async def main():
+              archive = Path(os.environ["ARCHIVE"])
+              folder_url = os.environ["FOLDER_URL"]
+
               async with async_playwright() as p:
                   browser = await p.chromium.launch(headless=True)
+                  context = await browser.new_context(accept_downloads=True)
+                  page = await context.new_page()
+                  page.set_default_timeout(30000)
+
+                  print(f"Opening DropDrive shared folder: {folder_url}")
+                  response = await page.goto(
+                      folder_url, wait_until="domcontentloaded", timeout=90000
+                  )
+                  if response:
+                      print(f"Folder page HTTP status: {response.status}")
+                      if response.status >= 400:
+                          raise RuntimeError(
+                              f"DropDrive folder page returned HTTP {response.status}"
+                          )
+
+                  # Dismiss the interstitial only if it is actually present.
+                  close = page.get_by_text("Close and continue", exact=True)
                   try:
-                      await download_share(
-                          browser, os.environ["NSP_URL"], os.environ["NSP"],
-                          "Batman NSP", "Batman Arkham Asylum [0100E870163CA000][USA][v0](axekin.fr).nsp"
+                      await close.wait_for(state="visible", timeout=8000)
+                      await page.wait_for_timeout(5500)
+                      await close.click(timeout=10000)
+                      print("Dismissed DropDrive interstitial.")
+                  except Exception:
+                      print("No dismissible interstitial detected.")
+
+                  download_folder = page.get_by_text(
+                      re.compile(r"^\\s*download\\s+folder\\s*$", re.I)
+                  )
+                  await download_folder.first.wait_for(
+                      state="visible", timeout=90000
+                  )
+                  print("Folder contents loaded; Download Folder control is visible.")
+
+                  # Folder download should create a browser download. If the site
+                  # instead opens a server chooser, fail with page diagnostics.
+                  async with page.expect_download(timeout=1800000) as download_info:
+                      await download_folder.first.click(timeout=30000)
+
+                  download = await download_info.value
+                  if await download.failure():
+                      raise RuntimeError(
+                          f"DropDrive folder archive download failed: {await download.failure()}"
                       )
-                      await download_share(
-                          browser, os.environ["KEYS_URL"], os.environ["KEYS"],
-                          "prod.keys", "prod.keys"
-                      )
-                  finally:
-                      await browser.close()
+                  print(f"DropDrive suggested archive name: {download.suggested_filename}")
+                  await download.save_as(str(archive))
+                  if not archive.is_file() or archive.stat().st_size == 0:
+                      raise RuntimeError("DropDrive returned an empty folder archive.")
+                  print(f"Folder archive saved: {archive.stat().st_size} bytes")
+                  await context.close()
+                  await browser.close()
 
           asyncio.run(main())
           PY
 
-          echo "Validating downloaded Batman NSP..."
-          test -s "$NSP"
-          NSP_BYTES="$(stat -f%z "$NSP")"
-          MAGIC="$(head -c 4 "$NSP")"
-          if [ "$MAGIC" != "PFS0" ]; then
-            echo "::error::Downloaded Batman file is not an NSP/PFS0 container."
-            echo "Response size: $NSP_BYTES bytes"
-            file "$NSP" || true
-            exit 1
-          fi
-          if [ "$NSP_BYTES" -lt 1000000000 ]; then
-            echo "::error::Batman NSP is unexpectedly small ($NSP_BYTES bytes); refusing to build."
-            exit 1
-          fi
-          echo "Verified Batman NSP: $NSP_BYTES bytes (PFS0)."
+          echo "Validating and extracting only the Batman base NSP and prod.keys..."
+          "$PYTHON_BIN" - <<'PY'
+          import os
+          import zipfile
+          from pathlib import Path
 
-          test -s "$KEYS"
-          if head -c 64 "$KEYS" | grep -qiE '<!doctype|<html|access denied'; then
-            echo "::error::The prod.keys share returned HTML instead of a key file."
-            exit 1
-          fi
-          chmod 600 "$KEYS"
-          echo "prod.keys downloaded; contents were not displayed."
+          archive = Path(os.environ["ARCHIVE"])
+          out = Path(os.environ["INPUT_DIR"])
+          out.mkdir(parents=True, exist_ok=True)
+
+          if not zipfile.is_zipfile(archive):
+              raise SystemExit(
+                  "DropDrive Download Folder did not produce a valid ZIP archive."
+              )
+
+          with zipfile.ZipFile(archive) as zf:
+              bad = zf.testzip()
+              if bad:
+                  raise SystemExit(f"ZIP integrity check failed at: {bad}")
+
+              candidates = [
+                  name for name in zf.namelist()
+                  if not name.endswith("/")
+              ]
+              nsp_matches = [
+                  name for name in candidates
+                  if name.lower().endswith(".nsp")
+                  and "0100e870163ca000" in name.lower()
+                  and ("v0" in name.lower() or "[v0]" in name.lower())
+              ]
+              key_matches = [
+                  name for name in candidates
+                  if Path(name).name.lower() == "prod.keys"
+              ]
+
+              if len(nsp_matches) != 1:
+                  raise SystemExit(
+                      "Expected exactly one Batman base-v0 NSP matching title ID "
+                      f"0100E870163CA000; found {len(nsp_matches)}: {nsp_matches[:20]}"
+                  )
+              if len(key_matches) != 1:
+                  raise SystemExit(
+                      f"Expected exactly one prod.keys file; found {len(key_matches)}: "
+                      f"{key_matches[:20]}"
+                  )
+
+              targets = [
+                  (nsp_matches[0], out / "Batman-Arkham-Asylum-base-v0.nsp"),
+                  (key_matches[0], out / "prod.keys"),
+              ]
+              for member, destination in targets:
+                  # Stream extraction to disk; never load multi-GB NSP into RAM.
+                  with zf.open(member) as src, destination.open("wb") as dst:
+                      while True:
+                          chunk = src.read(8 * 1024 * 1024)
+                          if not chunk:
+                              break
+                          dst.write(chunk)
+                  if destination.stat().st_size == 0:
+                      raise SystemExit(f"Extracted file is empty: {destination.name}")
+                  print(f"Extracted {destination.name}: {destination.stat().st_size} bytes")
+
+          nsp = out / "Batman-Arkham-Asylum-base-v0.nsp"
+          with nsp.open("rb") as f:
+              if f.read(4) != b"PFS0":
+                  raise SystemExit("Batman NSP does not have the expected PFS0 header.")
+          if nsp.stat().st_size < 1_000_000_000:
+              raise SystemExit(
+                  f"Batman NSP is unexpectedly small: {nsp.stat().st_size} bytes"
+              )
+
+          keys = out / "prod.keys"
+          with keys.open("rb") as f:
+              sample = f.read(128).lower()
+          if b"<html" in sample or b"access denied" in sample:
+              raise SystemExit("prod.keys extraction returned HTML, not a key file.")
+          keys.chmod(0o600)
+          print("Verified base NSP and prod.keys. Key contents were not printed.")
+          PY
+          rm -f "$ARCHIVE"
           df -h "$RUNNER_TEMP"
 
       - name: Build unsigned iPhone IPA (base game only, v0)
