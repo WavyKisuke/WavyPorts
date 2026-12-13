@@ -161,14 +161,51 @@ jobs:
               print(f"{label}: found {count} Download control(s); opening server chooser.")
               control = controls.last
               await control.scroll_into_view_if_needed(timeout=15000)
-              # Register the listener before clicking: the chooser API is asynchronous.
-              async with page.expect_response(
-                  lambda response: "/download-servers" in response.url,
-                  timeout=60000,
-              ) as server_response_info:
-                  await control.click(timeout=30000)
 
-              server_response = await server_response_info.value
+              # The visible label can be a nested span. Click its nearest
+              # interactive ancestor so the site's actual handler receives it.
+              clickable = control.locator(
+                  "xpath=ancestor-or-self::*[self::button or @role='button' or self::a][1]"
+              )
+              if await clickable.count():
+                  click_target = clickable.first
+              else:
+                  click_target = control
+
+              # Collect the API response before the click. Do not assume that
+              # the server chooser request is the only network activity.
+              server_response_future = asyncio.get_running_loop().create_future()
+              observed_responses = []
+
+              def capture_server_response(resp):
+                  observed_responses.append({
+                      "status": resp.status,
+                      "url": resp.url,
+                      "content_type": resp.headers.get("content-type", ""),
+                  })
+                  if "/download-servers" in resp.url and not server_response_future.done():
+                      server_response_future.set_result(resp)
+
+              page.on("response", capture_server_response)
+              print(
+                  f"{label}: clicking Download element: "
+                  f"{(await click_target.evaluate('(el) => el.outerHTML'))[:1000]}"
+              )
+              await click_target.click(timeout=30000)
+
+              try:
+                  server_response = await asyncio.wait_for(
+                      server_response_future, timeout=60000
+                  )
+              except asyncio.TimeoutError as exc:
+                  chooser_text = (await page.locator("body").inner_text())[:3000]
+                  raise RuntimeError(
+                      f"{label}: Download click did not produce a /download-servers "
+                      f"response. Page URL: {page.url}; observed responses: "
+                      f"{observed_responses[-20:]!r}; page text: {chooser_text!r}"
+                  ) from exc
+              finally:
+                  page.remove_listener("response", capture_server_response)
               server_api = server_response.url
               if not server_response.ok:
                   raise RuntimeError(
