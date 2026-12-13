@@ -187,60 +187,60 @@ jobs:
 
               # Each CDN entry is only a server origin. Exchange its ID for a
               # short-lived download URL through DropDrive's download-token API.
-              from urllib.parse import urlsplit
-
               file_id = url.rstrip("/").split("/")[-1]
               origin = await page.evaluate("() => window.location.origin")
               servers = server_data.get("servers", [])
               download_url = None
               token_errors = []
 
-              async with page.expect_download(timeout=600000) as download_info:
-                  for server in servers:
-                      server_id = server.get("id") or server.get("serverId")
-                      if not server_id:
-                          continue
+              for server in servers:
+                  server_id = server.get("id") or server.get("serverId")
+                  if not server_id:
+                      continue
 
-                      token_endpoint = f"{origin}/api/files/{file_id}/download-token"
-                      print(f"{label}: requesting download token from server {server.get('name', server_id)}")
-                      try:
-                          token_response = await context.request.post(
-                              token_endpoint,
-                              data={
-                                  "pwd": "",
-                                  "storageServerId": server_id,
-                                  "purpose": "download",
-                              },
-                              headers={"Referer": page.url},
-                              timeout=60000,
-                          )
-                          if not token_response.ok:
-                              token_errors.append(
-                                  f"{server.get('name', server_id)}: HTTP {token_response.status}"
-                              )
-                              continue
-
-                          token_data = await token_response.json()
-                          candidate = token_data.get("downloadUrl") or token_data.get("download_url")
-                          if not candidate:
-                              token_errors.append(
-                                  f"{server.get('name', server_id)}: response had no downloadUrl"
-                              )
-                              continue
-
-                          download_url = candidate
-                          # Navigating to the returned URL initiates the browser download.
-                          await page.goto(download_url, wait_until="commit", timeout=120000)
-                          break
-                      except Exception as exc:
-                          token_errors.append(f"{server.get('name', server_id)}: {exc}")
-                          continue
-
-                  if not download_url:
-                      raise RuntimeError(
-                          f"{label}: no downloadable URL returned by DropDrive; "
-                          f"server response: {server_data!r}; token attempts: {token_errors!r}"
+                  token_endpoint = f"{origin}/api/files/{file_id}/download-token"
+                  print(f"{label}: requesting download token from server {server.get('name', server_id)}")
+                  try:
+                      token_response = await context.request.post(
+                          token_endpoint,
+                          data={
+                              "pwd": "",
+                              "storageServerId": server_id,
+                              "purpose": "download",
+                          },
+                          headers={"Referer": page.url},
+                          timeout=60000,
                       )
+                      if not token_response.ok:
+                          token_errors.append(
+                              f"{server.get('name', server_id)}: HTTP {token_response.status}"
+                          )
+                          continue
+
+                      token_data = await token_response.json()
+                      candidate = token_data.get("downloadUrl") or token_data.get("download_url")
+                      if not candidate:
+                          token_errors.append(
+                              f"{server.get('name', server_id)}: response had no downloadUrl"
+                          )
+                          continue
+
+                      download_url = candidate
+                      break
+                  except Exception as exc:
+                      token_errors.append(f"{server.get('name', server_id)}: {exc}")
+                      continue
+
+              if not download_url:
+                  raise RuntimeError(
+                      f"{label}: no downloadable URL returned by DropDrive; "
+                      f"server response: {server_data!r}; token attempts: {token_errors!r}"
+                  )
+
+              # Only wait for the browser download once a valid token URL exists;
+              # this preserves the useful token/API error if every server fails.
+              async with page.expect_download(timeout=600000) as download_info:
+                  await page.goto(download_url, wait_until="commit", timeout=120000)
 
               download = await download_info.value
               await download.save_as(destination)
