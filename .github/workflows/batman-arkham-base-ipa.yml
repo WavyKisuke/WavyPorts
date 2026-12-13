@@ -126,7 +126,7 @@ jobs:
                       print("No dismissible interstitial detected.")
 
                   download_folder = page.get_by_text(
-                      re.compile(r"^\\s*download\\s+folder\\s*$", re.I)
+                      re.compile(r"^\s*download\s+folder\s*$", re.I)
                   )
                   await download_folder.first.wait_for(
                       state="visible", timeout=90000
