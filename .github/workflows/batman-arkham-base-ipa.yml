@@ -293,6 +293,15 @@ jobs:
           rm -f "$ARCHIVE"
           df -h "$RUNNER_TEMP"
 
+      - name: Upload DropDrive page diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: DropDrive-page-diagnostics
+          path: ${{ runner.temp }}/dropdrive-diagnostics/
+          if-no-files-found: ignore
+          retention-days: 3
+
       - name: Build unsigned iPhone IPA (base game only, v0)
         run: |
           set -euo pipefail
