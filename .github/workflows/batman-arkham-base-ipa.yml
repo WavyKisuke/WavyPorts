@@ -77,7 +77,7 @@ jobs:
           echo "PYTHON_BIN=$PY" >> "$GITHUB_ENV"
           df -h "$RUNNER_TEMP"
 
-      - name: Download Batman base NSP and prod.keys from DropDrive browser shares
+      - name: Download Batman base NSP and prod.keys from DropDrive shares
         shell: bash
         run: |
           set -euo pipefail
@@ -90,102 +90,96 @@ jobs:
           "$PYTHON_BIN" - <<'PY'
           import asyncio
           import os
+          import re
           from pathlib import Path
           from playwright.async_api import async_playwright
 
-          async def download_share(browser, url, destination, label, file_terms):
+          async def download_share(browser, url, destination, label, expected_name):
               context = await browser.new_context(accept_downloads=True)
-              pages = []
-              loop = asyncio.get_running_loop()
-              download_future = loop.create_future()
-
-              def attach(page):
-                  if page in pages:
-                      return
-                  pages.append(page)
-                  def on_download(item):
-                      if not download_future.done():
-                          download_future.set_result(item)
-                  page.on("download", on_download)
-
-              context.on("page", attach)
               page = await context.new_page()
-              attach(page)
-              print(f"Opening {label} share...")
+              downloads = []
+              responses = []
+
+              page.on("download", lambda item: downloads.append(item))
+              page.on("response", lambda response: responses.append({
+                  "status": response.status,
+                  "url": response.url.split("?")[0],
+                  "type": response.headers.get("content-type", ""),
+                  "disposition": response.headers.get("content-disposition", "")
+              }) if (
+                  "download" in response.url.lower()
+                  or "application/octet-stream" in response.headers.get("content-type", "").lower()
+                  or "attachment" in response.headers.get("content-disposition", "").lower()
+              ) else None)
+
+              print(f"Opening {label} share: {url}")
               response = await page.goto(url, wait_until="domcontentloaded", timeout=120000)
               if response:
                   print(f"{label} share HTTP status: {response.status}")
+              await page.locator("body").wait_for()
+              await page.wait_for_timeout(1200)
+
+              body = await page.locator("body").inner_text()
+              if expected_name.lower() not in body.lower():
+                  raise RuntimeError(
+                      f"{label} share page did not contain expected file name "
+                      f"{expected_name!r}. Page text: {body[:2500]}"
+                  )
+
+              # The file name is informational text, not a clickable row. The
+              # actual action on DropDrive's public share page is the Download control.
+              controls = page.get_by_text(re.compile(r"^\\s*download\\s*$", re.I))
+              count = await controls.count()
+              if count == 0:
+                  controls = page.get_by_role("button", name=re.compile("download", re.I))
+                  count = await controls.count()
+              if count == 0:
+                  controls = page.locator("a").filter(has_text=re.compile("download", re.I))
+                  count = await controls.count()
+              if count == 0:
+                  raise RuntimeError(
+                      f"{label}: file is listed, but no Download control was found. "
+                      f"Page text: {body[:2500]}"
+                  )
+
+              print(f"{label}: found {count} Download control(s); activating the visible control.")
+              control = controls.last
+              await control.scroll_into_view_if_needed(timeout=15000)
+
+              # Listen for the actual browser download and allow the share page's
+              # JavaScript to finish its download handshake.
               try:
-                  await page.wait_for_load_state("networkidle", timeout=20000)
-              except Exception:
-                  pass
-              await page.wait_for_timeout(1500)
+                  async with page.expect_download(timeout=180000) as pending:
+                      await control.click(timeout=30000)
+                  item = await pending.value
+                  await item.save_as(destination)
+              except Exception as exc:
+                  if not downloads:
+                      raise RuntimeError(
+                          f"{label}: clicking Download did not create a browser download. "
+                          f"Captured download-like responses: {responses[-20:]}. "
+                          f"Current URL: {page.url}; title: {await page.title()}; "
+                          f"page text: {(await page.locator('body').inner_text())[:2000]}"
+                      ) from exc
+                  await downloads[-1].save_as(destination)
 
-              # Inspect the actual clickable file entries and choose the most specific one.
-              details = await page.locator("a, button, [role='button'], [onclick]").evaluate_all(
-                  """els => els.map((e, i) => ({
-                      i, tag: e.tagName,
-                      text: (e.innerText || e.textContent || '').trim().slice(0, 240),
-                      href: e.href || e.getAttribute('data-href') || '',
-                      aria: e.getAttribute('aria-label') || '',
-                      html: e.outerHTML.slice(0, 500)
-                  })).filter(x => x.text || x.href || x.aria)"""
-              )
-              matches = []
-              for item in details:
-                  haystack = " ".join([item["text"], item["href"], item["aria"]]).lower()
-                  if any(term in haystack for term in file_terms):
-                      matches.append(item)
-              matches.sort(key=lambda x: len(x["text"]) + len(x["html"]))
-              if not matches:
-                  body = (await page.locator("body").inner_text())[:3000]
-                  raise RuntimeError(f"No clickable file row found for {label}. Page text: {body}. Elements: {details[:20]}")
-
-              print(f"Found {len(matches)} candidate file controls for {label}.")
-              for item in matches[:6]:
-                  print(f"Candidate: tag={item['tag']} text={item['text'][:100]!r} href={item['href'][:150]!r}")
-
-              selected = matches[0]
-              locator = page.locator("a, button, [role='button'], [onclick]").nth(selected["i"])
-              await locator.scroll_into_view_if_needed(timeout=10000)
-              await locator.click(timeout=30000)
-
-              # DropDrive may open a new tab before starting the actual download.
-              try:
-                  download = await asyncio.wait_for(download_future, timeout=90)
-                  await download.save_as(destination)
-                  size = Path(destination).stat().st_size
-                  print(f"{label} browser download saved: {size} bytes")
-                  await context.close()
-                  return
-              except asyncio.TimeoutError:
-                  pass
-
-              states = []
-              for opened in pages:
-                  try:
-                      states.append({
-                          "url": opened.url.split("?")[0],
-                          "title": await opened.title(),
-                          "text": (await opened.locator("body").inner_text())[:1800]
-                      })
-                  except Exception:
-                      pass
+              size = Path(destination).stat().st_size
+              print(f"{label} downloaded: {size} bytes")
+              print(f"{label} download response details: {responses[-10:]}")
               await context.close()
-              raise RuntimeError(
-                  f"Clicking {label} did not trigger a browser download. "
-                  f"Opened page states: {states}. The output identifies whether DropDrive "
-                  "opened a preview/confirmation page or ignored the selected control."
-              )
 
           async def main():
               async with async_playwright() as p:
                   browser = await p.chromium.launch(headless=True)
                   try:
-                      await download_share(browser, os.environ["NSP_URL"], os.environ["NSP"],
-                                           "Batman NSP", ["batman", ".nsp"])
-                      await download_share(browser, os.environ["KEYS_URL"], os.environ["KEYS"],
-                                           "prod.keys", ["prod.keys", ".keys"])
+                      await download_share(
+                          browser, os.environ["NSP_URL"], os.environ["NSP"],
+                          "Batman NSP", "Batman Arkham Asylum [0100E870163CA000][USA][v0](axekin.fr).nsp"
+                      )
+                      await download_share(
+                          browser, os.environ["KEYS_URL"], os.environ["KEYS"],
+                          "prod.keys", "prod.keys"
+                      )
                   finally:
                       await browser.close()
 
