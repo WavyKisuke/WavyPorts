@@ -168,8 +168,10 @@ jobs:
                               el.getAttribute('data-download-url') ||
                               el.getAttribute('data-url') || '';
                           if (/^https?:\\/\\//i.test(value) &&
-                              !value.includes(location.host) &&
-                              !value.includes('/f/KN5n3pmc')) {
+                              value !== location.href &&
+                              !value.includes('/f/KN5n3pmc') &&
+                              (new URL(value).host !== location.host ||
+                               /download|token|file/i.test(new URL(value).pathname))) {
                               return value;
                           }
                       }
@@ -187,8 +189,13 @@ jobs:
                       """url => {
                           const anchor = [...document.querySelectorAll('a[href]')]
                               .find(el => el.href === url);
-                          if (!anchor) throw new Error('Revealed download anchor is no longer present');
-                          anchor.click();
+                          if (anchor) {
+                              anchor.click();
+                              return;
+                          }
+                          // Some dialogs expose the URL as a data attribute
+                          // rather than an anchor; navigate to that revealed URL.
+                          window.location.href = url;
                       }""",
                       link_url,
                   )
