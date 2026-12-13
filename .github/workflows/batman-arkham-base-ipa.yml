@@ -163,42 +163,75 @@ jobs:
               await control.scroll_into_view_if_needed(timeout=15000)
               await control.click(timeout=30000)
 
-              # Wait for the actual server choices rendered by DropDrive.
-              server_names = ("us01", "de01", "dynamic", "dropdrive")
-              server_control = None
-              for server_name in server_names:
-                  candidate = page.get_by_text(server_name, exact=True).last
-                  try:
-                      await candidate.wait_for(state="visible", timeout=20000)
-                      server_control = candidate
-                      print(f"{label}: selecting DropDrive server {server_name}.")
-                      break
-                  except Exception:
-                      continue
-              if server_control is None:
+              # DropDrive's server list is returned by JSON, not rendered as
+              # selectable text in the page. Capture and inspect that API response.
+              server_api = next(
+                  (item["url"] for item in reversed(responses)
+                   if "/download-servers" in item["url"]),
+                  None,
+              )
+              if not server_api:
                   raise RuntimeError(
-                      f"{label}: Download opened, but no usable server choice appeared. "
-                      f"Page text: {(await page.locator('body').inner_text())[:2500]}; "
-                      f"responses: {responses[-20:]}"
+                      f"{label}: DropDrive did not expose its download-servers API. "
+                      f"Captured responses: {responses[-30:]}"
                   )
 
-              # Selecting the server, not the first Download click, triggers
-              # the actual download. Give the server up to four minutes.
-              try:
-                  async with page.expect_download(timeout=240000) as pending:
-                      await server_control.click(timeout=30000)
-                  item = await pending.value
-                  await item.save_as(destination)
-              except Exception as exc:
-                  if downloads:
-                      await downloads[-1].save_as(destination)
+              api_response = await context.request.get(server_api, timeout=60000)
+              if not api_response.ok:
+                  raise RuntimeError(
+                      f"{label}: download-servers API returned HTTP {api_response.status}: "
+                      f"{server_api}"
+                  )
+              server_data = await api_response.json()
+              print(f"{label}: DropDrive server API JSON: {server_data!r}")
+
+              # Some DropDrive deployments return a direct URL per server;
+              # others return nested server objects. Prefer explicit URL fields.
+              def collect_download_urls(value, key=""):
+                  found = []
+                  if isinstance(value, dict):
+                      for k, v in value.items():
+                          found.extend(collect_download_urls(v, str(k).lower()))
+                  elif isinstance(value, list):
+                      for item in value:
+                          found.extend(collect_download_urls(item, key))
+                  elif isinstance(value, str) and value.startswith(("https://", "http://")):
+                      if any(token in key for token in ("url", "download", "link", "href")):
+                          found.append(value)
+                  return found
+
+              download_urls = list(dict.fromkeys(collect_download_urls(server_data)))
+              if download_urls:
+                  last_error = None
+                  for candidate_url in download_urls:
+                      try:
+                          transfer = await context.request.get(
+                              candidate_url, timeout=240000,
+                              headers={"Referer": url},
+                          )
+                          if not transfer.ok:
+                              raise RuntimeError(f"HTTP {transfer.status}")
+                          payload = await transfer.body()
+                          if len(payload) < 1024:
+                              raise RuntimeError(f"response too small ({len(payload)} bytes)")
+                          Path(destination).write_bytes(payload)
+                          print(f"{label}: downloaded directly from API URL ({len(payload)} bytes).")
+                          break
+                      except Exception as exc:
+                          last_error = exc
                   else:
                       raise RuntimeError(
-                          f"{label}: selected a DropDrive server but no browser download started. "
-                          f"Server selected: {server_name}; captured responses: {responses[-30:]}; "
-                          f"current URL: {page.url}; title: {await page.title()}; "
-                          f"page text: {(await page.locator('body').inner_text())[:2500]}"
-                      ) from exc
+                          f"{label}: all API-provided download URLs failed: {last_error}"
+                      )
+              else:
+                  # Preserve the complete response shape in the Actions log so
+                  # the exact server-token/download handshake can be implemented
+                  # without guessing at undocumented endpoint parameters.
+                  raise RuntimeError(
+                      f"{label}: API returned a server list but no direct download URL. "
+                      f"API JSON: {server_data!r}; API URL: {server_api}; "
+                      f"page URL: {page.url}; responses: {responses[-30:]}"
+                  )
 
               size = Path(destination).stat().st_size
               print(f"{label} downloaded: {size} bytes")
@@ -271,8 +304,8 @@ jobs:
           set -uo pipefail
           IPA="$RUNNER_TEMP/output/Batman-Arkham-Asylum-iPhone-base-v0.ipa"
           if [ ! -s "$IPA" ]; then
-            echo "::warning::IPA was not produced; inspect the earlier failed step."
-            exit 0
+            echo "::error::IPA was not produced. The build cannot be considered successful."
+            exit 1
           fi
           if ! unzip -t "$IPA" | tail -3; then
             echo "::error::IPA archive verification failed."
@@ -282,11 +315,11 @@ jobs:
           ls -lh "$IPA"
 
       - name: Upload Batman base-only IPA artifact
-        if: always()
+        if: success()
         uses: actions/upload-artifact@v4
         with:
           name: Batman-Arkham-Asylum-iPhone-base-v0
           path: ${{ runner.temp }}/output/Batman-Arkham-Asylum-iPhone-base-v0.ipa
-          if-no-files-found: warn
+          if-no-files-found: error
           compression-level: 0
           retention-days: 7
