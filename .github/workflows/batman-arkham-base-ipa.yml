@@ -107,63 +107,98 @@ jobs:
               },
           ]
 
-          async def download_one(page, context, item, destination):
-              print(f"Starting individual DropDrive download: {item['label']}")
-              # The shared-folder UI exposes each file's own Download button.
-              # Clicking it opens DropDrive's per-file download dialog.
+          async def download_one(page, context, item, destination, diagnostics):
+              print(f"\\n=== DropDrive file: {item['label']} ===", flush=True)
               button = page.locator(
                   f'button[onclick*="{item["id"]}"][onclick*="openFolderFile"]'
               )
-              await button.wait_for(state="visible", timeout=60000)
-              await button.click(timeout=30000)
+              await button.wait_for(state="visible", timeout=30000)
+              print("Found individual file row button; opening its download dialog.", flush=True)
+              # Do not let Playwright wait for a navigation that the click handler
+              # may intentionally start in the background.
+              await button.click(timeout=20000, no_wait_after=True)
 
               download_button = page.locator("#downloadBtn")
-              await download_button.wait_for(state="visible", timeout=60000)
-              await page.wait_for_function(
-                  """() => {
-                      const el = document.querySelector('#downloadBtn');
-                      return !!el && !el.disabled;
-                  }""",
-                  timeout=120000,
-              )
+              try:
+                  await download_button.wait_for(state="visible", timeout=20000)
+              except Exception as exc:
+                  body = await page.locator("body").inner_text()
+                  html = await page.content()
+                  (diagnostics / f"{item['filename']}.after-open.html").write_text(html)
+                  await page.screenshot(path=str(diagnostics / f"{item['filename']}.after-open.png"), full_page=True)
+                  raise RuntimeError(
+                      f"Dialog did not expose #downloadBtn within 20 seconds for "
+                      f"{item['label']}. Current page text: {body[:2500]!r}"
+                  ) from exc
 
-              async with page.expect_download(timeout=5_400_000) as download_info:
-                  await download_button.click(timeout=30000)
-              download = await download_info.value
+              print("Download dialog opened.", flush=True)
+              print("Dialog button:", (await download_button.evaluate(
+                  "(el) => el.outerHTML"
+              ))[:1200], flush=True)
+              try:
+                  await page.wait_for_function(
+                      """() => {
+                          const el = document.querySelector('#downloadBtn');
+                          return !!el && !el.disabled &&
+                              getComputedStyle(el).display !== 'none';
+                      }""",
+                      timeout=30000,
+                  )
+              except Exception as exc:
+                  html = await page.content()
+                  (diagnostics / f"{item['filename']}.disabled.html").write_text(html)
+                  raise RuntimeError(
+                      f"DropDrive #downloadBtn stayed disabled for {item['label']}. "
+                      "Saved the dialog HTML in the diagnostics artifact."
+                  ) from exc
+
+              print("Dialog download button is enabled; waiting up to 120 seconds for the browser download event.", flush=True)
+              try:
+                  async with page.expect_download(timeout=120000) as download_info:
+                      await download_button.click(timeout=20000, no_wait_after=True)
+                  download = await download_info.value
+              except Exception as exc:
+                  body = await page.locator("body").inner_text()
+                  html = await page.content()
+                  (diagnostics / f"{item['filename']}.after-download-click.html").write_text(html)
+                  await page.screenshot(path=str(diagnostics / f"{item['filename']}.after-download-click.png"), full_page=True)
+                  raise RuntimeError(
+                      f"Clicking #downloadBtn did not start a browser download for "
+                      f"{item['label']} within 120 seconds. Page text: {body[:2500]!r}"
+                  ) from exc
+
+              print(
+                  f"Browser download event received: {download.suggested_filename}",
+                  flush=True,
+              )
+              await download.save_as(str(destination))
               failure = await download.failure()
               if failure:
                   raise RuntimeError(
-                      f"DropDrive download failed for {item['label']}: {failure}"
+                      f"DropDrive transfer failed for {item['label']}: {failure}"
                   )
-              await download.save_as(str(destination))
               size = destination.stat().st_size if destination.exists() else 0
-              print(f"Downloaded {item['label']}: {size} bytes")
+              print(f"Saved {item['label']}: {size} bytes", flush=True)
               if size < item["minimum"]:
                   raise RuntimeError(
                       f"{item['label']} download is too small ({size} bytes). "
                       "The server may have returned an HTML/error page."
                   )
-              # Close any dialog before opening the next file.
-              for selector in (
-                  '[aria-label="Close"]',
-                  'button:has-text("Close")',
-                  'button:has-text("Cancel")',
-              ):
-                  close = page.locator(selector).first
-                  try:
-                      if await close.is_visible(timeout=1000):
-                          await close.click(timeout=5000)
-                          break
-                  except Exception:
-                      pass
+              print(f"Validated minimum size for {item['label']}.", flush=True)
 
           async def main():
               out = Path(os.environ["INPUT_DIR"])
+              diagnostics = Path(os.environ["RUNNER_TEMP"]) / "dropdrive-diagnostics"
+              diagnostics.mkdir(parents=True, exist_ok=True)
               async with async_playwright() as p:
                   browser = await p.chromium.launch(headless=True)
                   context = await browser.new_context(accept_downloads=True)
                   page = await context.new_page()
                   page.set_default_timeout(30000)
+                  page.on("console", lambda msg: print(f"[browser console:{msg.type}] {msg.text[:500]}", flush=True))
+                  page.on("pageerror", lambda exc: print(f"[browser pageerror] {exc}", flush=True))
+                  page.on("requestfailed", lambda req: print(f"[request failed] {req.method} {req.url[:300]} :: {req.failure}", flush=True))
+                  page.on("response", lambda resp: print(f"[HTTP {resp.status}] {resp.request.method} {resp.url[:300]}", flush=True) if any(x in resp.url.lower() for x in ("download", "file", "/api/")) else None)
                   print(f"Opening DropDrive shared folder: {os.environ['FOLDER_URL']}")
                   response = await page.goto(
                       os.environ["FOLDER_URL"],
@@ -189,7 +224,7 @@ jobs:
 
                   for item in FILES:
                       await download_one(
-                          page, context, item, out / item["filename"]
+                          page, context, item, out / item["filename"], diagnostics
                       )
 
                   await context.close()
