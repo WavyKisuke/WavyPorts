@@ -128,7 +128,7 @@ jobs:
 
               # The file name is informational text, not a clickable row. The
               # actual action on DropDrive's public share page is the Download control.
-              controls = page.get_by_text(re.compile(r"^\\s*download\\s*$", re.I))
+              controls = page.get_by_text(re.compile(r"^\s*download\s*$", re.I))
               count = await controls.count()
               if count == 0:
                   controls = page.get_by_role("button", name=re.compile("download", re.I))
