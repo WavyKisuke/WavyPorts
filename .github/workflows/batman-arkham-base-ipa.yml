@@ -152,33 +152,69 @@ jobs:
                       "Saved the dialog HTML in the diagnostics artifact."
                   ) from exc
 
-              print("Dialog download button is enabled; waiting up to 120 seconds for the browser download event.", flush=True)
-              try:
-                  async with page.expect_download(timeout=120000) as download_info:
-                      await download_button.click(timeout=20000, no_wait_after=True)
-                  download = await download_info.value
-              except Exception as exc:
-                  body = await page.locator("body").inner_text()
-                  html = await page.content()
-                  (diagnostics / f"{item['filename']}.after-download-click.html").write_text(html)
-                  await page.screenshot(path=str(diagnostics / f"{item['filename']}.after-download-click.png"), full_page=True)
-                  raise RuntimeError(
-                      f"Clicking #downloadBtn did not start a browser download for "
-                      f"{item['label']} within 120 seconds. Page text: {body[:2500]!r}"
-                  ) from exc
+              print("Clicking #downloadBtn; waiting up to 180 seconds for DropDrive to reveal the actual download link.", flush=True)
+          try:
+              await download_button.click(timeout=20000, no_wait_after=True)
 
-              print(
-                  f"Browser download event received: {download.suggested_filename}",
-                  flush=True,
+              # DropDrive may resolve a server/token asynchronously and then
+              # inject the actual download URL into an anchor or data attribute.
+              link_handle = await page.wait_for_function(
+                  """() => {
+                      const candidates = [...document.querySelectorAll(
+                          'a[href], [data-download-url], [data-url]'
+                      )];
+                      for (const el of candidates) {
+                          const value = el.href ||
+                              el.getAttribute('data-download-url') ||
+                              el.getAttribute('data-url') || '';
+                          if (/^https?:\\/\\//i.test(value) &&
+                              !value.includes(location.host) &&
+                              !value.includes('/f/KN5n3pmc')) {
+                              return value;
+                          }
+                      }
+                      return false;
+                  }""",
+                  timeout=180000,
               )
-              await download.save_as(str(destination))
-              failure = await download.failure()
-              if failure:
-                  raise RuntimeError(
-                      f"DropDrive transfer failed for {item['label']}: {failure}"
+              link_url = await link_handle.json_value()
+              print("DropDrive revealed the download URL; keeping it out of logs.", flush=True)
+
+              # Click the revealed anchor in the page so browser cookies and
+              # normal download handling remain in effect.
+              async with page.expect_download(timeout=180000) as download_info:
+                  await page.evaluate(
+                      """url => {
+                          const anchor = [...document.querySelectorAll('a[href]')]
+                              .find(el => el.href === url);
+                          if (!anchor) throw new Error('Revealed download anchor is no longer present');
+                          anchor.click();
+                      }""",
+                      link_url,
                   )
-              size = destination.stat().st_size if destination.exists() else 0
-              print(f"Saved {item['label']}: {size} bytes", flush=True)
+              download = await download_info.value
+          except Exception as exc:
+              body = await page.locator("body").inner_text()
+              html = await page.content()
+              (diagnostics / f"{item['filename']}.after-download-click.html").write_text(html)
+              await page.screenshot(path=str(diagnostics / f"{item['filename']}.after-download-click.png"), full_page=True)
+              raise RuntimeError(
+                  f"DropDrive did not reveal a usable download link, or the revealed "
+                  f"link did not start a transfer, for {item['label']} within the "
+                  f"180-second wait. Page text: {body[:2500]!r}"
+              ) from exc
+
+          print(
+              f"Browser download event received: {download.suggested_filename}",
+              flush=True,
+          )
+          await download.save_as(str(destination))
+          failure = await download.failure()
+          if failure:
+              raise RuntimeError(
+                  f"DropDrive transfer failed for {item['label']}: {failure}"
+              )
+          print(f"Saved {item['label']}: {size} bytes", flush=True)
               if size < item["minimum"]:
                   raise RuntimeError(
                       f"{item['label']} download is too small ({size} bytes). "
