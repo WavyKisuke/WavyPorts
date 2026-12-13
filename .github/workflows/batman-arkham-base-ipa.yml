@@ -152,53 +152,89 @@ jobs:
                       "Saved the dialog HTML in the diagnostics artifact."
                   ) from exc
 
-              print("Clicking #downloadBtn; waiting up to 180 seconds for DropDrive to reveal the actual download link.", flush=True)
+              print("Clicking #downloadBtn; monitoring the page and download-related API responses for the revealed link (up to 180 seconds).", flush=True)
+          revealed_urls = asyncio.Queue()
+
+          async def inspect_response(response):
+              try:
+                  url = response.url
+                  headers = await response.all_headers()
+                  location = headers.get("location", "")
+                  if location.startswith("http"):
+                      await revealed_urls.put(location)
+                  content_type = headers.get("content-type", "").lower()
+                  if "json" in content_type or "text" in content_type:
+                      payload = await response.json() if "json" in content_type else None
+                      if payload is not None:
+                          def collect_urls(value):
+                              found = []
+                              if isinstance(value, dict):
+                                  for key, child in value.items():
+                                      if isinstance(child, str) and child.startswith("http") and (
+                                          any(word in key.lower() for word in ("url", "link", "download", "server", "token"))
+                                          or any(word in child.lower() for word in ("download", "file", "token"))
+                                      ):
+                                          found.append(child)
+                                      else:
+                                          found.extend(collect_urls(child))
+                              elif isinstance(value, list):
+                                  for child in value:
+                                      found.extend(collect_urls(child))
+                              return found
+                          for candidate in collect_urls(payload):
+                              await revealed_urls.put(candidate)
+              except Exception:
+                  # A non-JSON response or an expired response body is not fatal;
+                  # the DOM observer below may still see the generated anchor.
+                  pass
+
+          page.on("response", inspect_response)
           try:
               await download_button.click(timeout=20000, no_wait_after=True)
+              deadline = asyncio.get_running_loop().time() + 180
+              link_url = None
 
-              # DropDrive may resolve a server/token asynchronously and then
-              # inject the actual download URL into an anchor or data attribute.
-              link_handle = await page.wait_for_function(
-                  """() => {
-                      const candidates = [...document.querySelectorAll(
-                          'a[href], [data-download-url], [data-url]'
-                      )];
-                      for (const el of candidates) {
-                          const value = el.href ||
-                              el.getAttribute('data-download-url') ||
-                              el.getAttribute('data-url') || '';
-                          if (/^https?:\\/\\//i.test(value) &&
-                              value !== location.href &&
-                              !value.includes('/f/KN5n3pmc') &&
-                              (new URL(value).host !== location.host ||
-                               /download|token|file/i.test(new URL(value).pathname))) {
-                              return value;
+              while asyncio.get_running_loop().time() < deadline and not link_url:
+                  # First check anchors and data attributes inserted by the
+                  # site's own click handler.
+                  dom_url = await page.evaluate(
+                      """() => {
+                          const nodes = [...document.querySelectorAll(
+                              'a[href], [data-download-url], [data-url]'
+                          )];
+                          for (const node of nodes) {
+                              const raw = node.href ||
+                                  node.getAttribute('data-download-url') ||
+                                  node.getAttribute('data-url') || '';
+                              if (!/^https?:\\/\\//i.test(raw)) continue;
+                              const parsed = new URL(raw, location.href);
+                              const text = (node.innerText || node.textContent || '').toLowerCase();
+                              if (/download|file|token/i.test(
+                                  parsed.pathname + parsed.search + text
+                              )) return parsed.href;
                           }
-                      }
-                      return false;
-                  }""",
-                  timeout=180000,
-              )
-              link_url = await link_handle.json_value()
-              print("DropDrive revealed the download URL; keeping it out of logs.", flush=True)
-
-              # Click the revealed anchor in the page so browser cookies and
-              # normal download handling remain in effect.
-              async with page.expect_download(timeout=180000) as download_info:
-                  await page.evaluate(
-                      """url => {
-                          const anchor = [...document.querySelectorAll('a[href]')]
-                              .find(el => el.href === url);
-                          if (anchor) {
-                              anchor.click();
-                              return;
-                          }
-                          // Some dialogs expose the URL as a data attribute
-                          // rather than an anchor; navigate to that revealed URL.
-                          window.location.href = url;
-                      }""",
-                      link_url,
+                          return null;
+                      }"""
                   )
+                  if dom_url:
+                      link_url = dom_url
+                      break
+
+                  try:
+                      candidate = await asyncio.wait_for(revealed_urls.get(), timeout=1)
+                      if candidate.startswith("http") and any(
+                          word in candidate.lower() for word in ("download", "file", "token")
+                      ):
+                          link_url = candidate
+                  except asyncio.TimeoutError:
+                      pass
+
+              if not link_url:
+                  raise TimeoutError("No download URL appeared in the page or download-related API responses within 180 seconds.")
+
+              print("DropDrive revealed a download link; URL is intentionally redacted from logs.", flush=True)
+              async with page.expect_download(timeout=180000) as download_info:
+                  await page.goto(link_url, wait_until="commit", timeout=180000)
               download = await download_info.value
           except Exception as exc:
               body = await page.locator("body").inner_text()
@@ -206,10 +242,11 @@ jobs:
               (diagnostics / f"{item['filename']}.after-download-click.html").write_text(html)
               await page.screenshot(path=str(diagnostics / f"{item['filename']}.after-download-click.png"), full_page=True)
               raise RuntimeError(
-                  f"DropDrive did not reveal a usable download link, or the revealed "
-                  f"link did not start a transfer, for {item['label']} within the "
-                  f"180-second wait. Page text: {body[:2500]!r}"
+                  f"DropDrive did not expose a usable download URL after clicking "
+                  f"the download button for {item['label']}. Page text: {body[:2500]!r}"
               ) from exc
+          finally:
+              page.remove_listener("response", inspect_response)
 
           print(
               f"Browser download event received: {download.suggested_filename}",
