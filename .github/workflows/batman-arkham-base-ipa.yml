@@ -175,7 +175,7 @@ jobs:
               # The share page's inline handler exposes the real file UUID.
               # The public share code (dNntYz1N) is NOT the API file ID.
               onclick = await click_target.get_attribute("onclick") or ""
-              file_match = re.search(r"handleDownload\\(['\"]([^'\"]+)", onclick)
+              file_match = re.search(r"handleDownload\(['\"]([^'\"]+)", onclick)
               file_id = file_match.group(1) if file_match else url.rstrip("/").split("/")[-1]
               print(f"{label}: frontend file ID from Download handler: {file_id}")
 
