@@ -185,59 +185,68 @@ jobs:
               server_data = await api_response.json()
               print(f"{label}: DropDrive server API JSON: {server_data!r}")
 
-              # The server API returns CDN origins and opaque server IDs, not
-              # downloadable file URLs. Inspect the page's own frontend bundle
-              # for the exact follow-up endpoint and expose the server chooser DOM.
-              print(f"{label}: server API URL: {server_api}")
-              print(f"{label}: server entries: {server_data.get('servers', [])!r}")
-              script_urls = await page.locator("script[src]").evaluate_all(
-                  "(nodes) => nodes.map(node => node.src)"
-              )
-              needles = (
-                  "download-servers", "downloadServers", "server_id",
-                  "serverId", "download-file", "downloadFile",
-                  "download_url", "downloadUrl"
-              )
-              for script_url in script_urls:
-                  try:
-                      script_response = await context.request.get(script_url, timeout=30000)
-                      if not script_response.ok:
-                          continue
-                      source = await script_response.text()
-                      matches = []
-                      for needle in needles:
-                          start = 0
-                          while True:
-                              pos = source.find(needle, start)
-                              if pos < 0:
-                                  break
-                              matches.append((pos, needle))
-                              start = pos + len(needle)
-                      if matches:
-                          print(f"{label}: frontend bundle references in {script_url}:")
-                          for pos, needle in matches[:12]:
-                              print(f"  {needle}: {source[max(0,pos-350):pos+650]}")
-                  except Exception as exc:
-                      print(f"{label}: could not inspect script {script_url}: {exc}")
+              # Each CDN entry is only a server origin. Exchange its ID for a
+              # short-lived download URL through DropDrive's download-token API.
+              from urllib.parse import urlsplit
 
-              dom_state = await page.evaluate("""() => ({
-                url: location.href,
-                text: document.body?.innerText?.slice(0, 5000) || "",
-                controls: [...document.querySelectorAll('button,[role="button"],a,[role="option"]')]
-                  .map(el => ({
-                    tag: el.tagName, text: (el.innerText || el.textContent || "").trim().slice(0,160),
-                    aria: el.getAttribute("aria-label"),
-                    role: el.getAttribute("role"),
-                    testid: el.getAttribute("data-testid"),
-                    id: el.id, html: el.outerHTML.slice(0,500)
-                  })).slice(0,100)
-              })""")
-              print(f"{label}: post-chooser DOM: {dom_state!r}")
-              raise RuntimeError(
-                  f"{label}: DropDrive returned CDN server IDs but no direct file URL. "
-                  f"Frontend route and chooser diagnostics were logged above. "
-                  f"Server API JSON: {server_data!r}; responses: {responses[-40:]}"
-              )
+              file_id = url.rstrip("/").split("/")[-1]
+              origin = await page.evaluate("() => window.location.origin")
+              servers = server_data.get("servers", [])
+              download_url = None
+              token_errors = []
+
+              async with page.expect_download(timeout=600000) as download_info:
+                  for server in servers:
+                      server_id = server.get("id") or server.get("serverId")
+                      if not server_id:
+                          continue
+
+                      token_endpoint = f"{origin}/api/files/{file_id}/download-token"
+                      print(f"{label}: requesting download token from server {server.get('name', server_id)}")
+                      try:
+                          token_response = await context.request.post(
+                              token_endpoint,
+                              data={
+                                  "pwd": "",
+                                  "storageServerId": server_id,
+                                  "purpose": "download",
+                              },
+                              headers={"Referer": page.url},
+                              timeout=60000,
+                          )
+                          if not token_response.ok:
+                              token_errors.append(
+                                  f"{server.get('name', server_id)}: HTTP {token_response.status}"
+                              )
+                              continue
+
+                          token_data = await token_response.json()
+                          candidate = token_data.get("downloadUrl") or token_data.get("download_url")
+                          if not candidate:
+                              token_errors.append(
+                                  f"{server.get('name', server_id)}: response had no downloadUrl"
+                              )
+                              continue
+
+                          download_url = candidate
+                          # Navigating to the returned URL initiates the browser download.
+                          await page.goto(download_url, wait_until="commit", timeout=120000)
+                          break
+                      except Exception as exc:
+                          token_errors.append(f"{server.get('name', server_id)}: {exc}")
+                          continue
+
+                  if not download_url:
+                      raise RuntimeError(
+                          f"{label}: no downloadable URL returned by DropDrive; "
+                          f"server response: {server_data!r}; token attempts: {token_errors!r}"
+                      )
+
+              download = await download_info.value
+              await download.save_as(destination)
+              failure = await download.failure()
+              if failure:
+                  raise RuntimeError(f"{label}: download failed: {failure}")
 
               size = Path(destination).stat().st_size
               print(f"{label} downloaded: {size} bytes")
