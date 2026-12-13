@@ -139,8 +139,9 @@ jobs:
               print(f"{label}: expected file metadata loaded.")
 
               # The filename is informational text, not a clickable row.
-              # Wait for DropDrive to render its real Download control.
-              controls = page.get_by_text(re.compile(r"^\\s*download\\s*$", re.I))
+              # DropDrive first opens a server chooser; selecting a server is
+              # a separate action that actually starts the file transfer.
+              controls = page.get_by_text(re.compile(r"^\s*download\s*$", re.I))
               try:
                   await controls.first.wait_for(state="visible", timeout=60000)
               except Exception:
@@ -157,26 +158,47 @@ jobs:
                       f"Page text: {body[:2500]}"
                   )
 
-              print(f"{label}: found {count} Download control(s); activating the visible control.")
+              print(f"{label}: found {count} Download control(s); opening server chooser.")
               control = controls.last
               await control.scroll_into_view_if_needed(timeout=15000)
+              await control.click(timeout=30000)
 
-              # Listen for the actual browser download and allow the share page's
-              # JavaScript to finish its download handshake.
+              # Wait for the actual server choices rendered by DropDrive.
+              server_names = ("us01", "de01", "dynamic", "dropdrive")
+              server_control = None
+              for server_name in server_names:
+                  candidate = page.get_by_text(server_name, exact=True).last
+                  try:
+                      await candidate.wait_for(state="visible", timeout=20000)
+                      server_control = candidate
+                      print(f"{label}: selecting DropDrive server {server_name}.")
+                      break
+                  except Exception:
+                      continue
+              if server_control is None:
+                  raise RuntimeError(
+                      f"{label}: Download opened, but no usable server choice appeared. "
+                      f"Page text: {(await page.locator('body').inner_text())[:2500]}; "
+                      f"responses: {responses[-20:]}"
+                  )
+
+              # Selecting the server, not the first Download click, triggers
+              # the actual download. Give the server up to four minutes.
               try:
-                  async with page.expect_download(timeout=180000) as pending:
-                      await control.click(timeout=30000)
+                  async with page.expect_download(timeout=240000) as pending:
+                      await server_control.click(timeout=30000)
                   item = await pending.value
                   await item.save_as(destination)
               except Exception as exc:
-                  if not downloads:
+                  if downloads:
+                      await downloads[-1].save_as(destination)
+                  else:
                       raise RuntimeError(
-                          f"{label}: clicking Download did not create a browser download. "
-                          f"Captured download-like responses: {responses[-20:]}. "
-                          f"Current URL: {page.url}; title: {await page.title()}; "
-                          f"page text: {(await page.locator('body').inner_text())[:2000]}"
+                          f"{label}: selected a DropDrive server but no browser download started. "
+                          f"Server selected: {server_name}; captured responses: {responses[-30:]}; "
+                          f"current URL: {page.url}; title: {await page.title()}; "
+                          f"page text: {(await page.locator('body').inner_text())[:2500]}"
                       ) from exc
-                  await downloads[-1].save_as(destination)
 
               size = Path(destination).stat().st_size
               print(f"{label} downloaded: {size} bytes")
