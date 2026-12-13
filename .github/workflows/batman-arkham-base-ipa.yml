@@ -125,18 +125,75 @@ jobs:
                   except Exception:
                       print("No dismissible interstitial detected.")
 
-                  download_folder = page.get_by_text(
-                      re.compile(r"^\s*download\s+folder\s*$", re.I)
+                      # DropDrive's folder UI varies; inspect rendered controls instead
+                  # of assuming a fixed "Download Folder" text node.
+                  await page.wait_for_timeout(12000)
+                  diagnostics = Path(os.environ["RUNNER_TEMP"]) / "dropdrive-diagnostics"
+                  diagnostics.mkdir(parents=True, exist_ok=True)
+                  await page.screenshot(path=str(diagnostics / "folder-page.png"), full_page=True)
+                  (diagnostics / "folder-page.html").write_text(
+                      await page.content(), encoding="utf-8"
                   )
-                  await download_folder.first.wait_for(
-                      state="visible", timeout=90000
-                  )
-                  print("Folder contents loaded; Download Folder control is visible.")
+                  body_text = await page.locator("body").inner_text(timeout=15000)
+                  (diagnostics / "folder-page.txt").write_text(body_text, encoding="utf-8")
+                  print(f"DropDrive page title: {await page.title()}")
+                  print(f"DropDrive final URL: {page.url}")
+                  print("DropDrive visible page text (first 12000 chars):")
+                  print(body_text[:12000])
 
-                  # Folder download should create a browser download. If the site
-                  # instead opens a server chooser, fail with page diagnostics.
+                  controls = await page.locator(
+                      'button, a, [role="button"], input[type="button"], input[type="submit"]'
+                  ).evaluate_all("""els => els.map((el, i) => ({
+                      index: i, tag: el.tagName,
+                      text: (el.innerText || el.value || '').trim().slice(0, 300),
+                      aria: el.getAttribute('aria-label'),
+                      title: el.getAttribute('title'),
+                      href: el.getAttribute('href'),
+                      onclick: el.getAttribute('onclick'),
+                      visible: !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length),
+                      disabled: !!el.disabled
+                  }))""")
+                  (diagnostics / "controls.json").write_text(
+                      __import__("json").dumps(controls, indent=2), encoding="utf-8"
+                  )
+
+                  candidates = page.locator(
+                      'button:visible, a:visible, [role="button"]:visible, '
+                      'input[type="button"]:visible, input[type="submit"]:visible'
+                  )
+                  matching = []
+                  for index in range(await candidates.count()):
+                      candidate = candidates.nth(index)
+                      details = await candidate.evaluate("""el => ({
+                          text: (el.innerText || el.value || '').trim(),
+                          aria: el.getAttribute('aria-label') || '',
+                          title: el.getAttribute('title') || '',
+                          onclick: el.getAttribute('onclick') || ''
+                      })""")
+                      if "download" in " ".join(details.values()).lower():
+                          matching.append((candidate, details))
+
+                  for item in controls:
+                      label = " ".join(str(item.get(k) or "") for k in
+                                       ("text", "aria", "title", "onclick"))
+                      if item["visible"] and "download" in label.lower():
+                          print(f"Download-like control: {item}")
+
+                  if not matching:
+                      raise RuntimeError(
+                          "No visible DropDrive download control was found. "
+                          "Rendered page diagnostics were saved under dropdrive-diagnostics."
+                      )
+
+                  matching.sort(key=lambda pair: (
+                      0 if "folder" in " ".join(pair[1].values()).lower() else 1,
+                      0 if "download" in pair[1].get("text", "").lower() else 1
+                  ))
+                  download_control, selected_details = matching[0]
+                  print(f"Clicking DropDrive download control: {selected_details}")
+
                   async with page.expect_download(timeout=1800000) as download_info:
-                      await download_folder.first.click(timeout=30000)
+                      await download_control.click(timeout=30000)
 
                   download = await download_info.value
                   if await download.failure():
