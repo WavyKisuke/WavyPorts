@@ -161,74 +161,95 @@ jobs:
               print(f"{label}: found {count} Download control(s); opening server chooser.")
               control = controls.last
               await control.scroll_into_view_if_needed(timeout=15000)
-              await control.click(timeout=30000)
+              # Register the listener before clicking: the chooser API is asynchronous.
+              async with page.expect_response(
+                  lambda response: "/download-servers" in response.url,
+                  timeout=60000,
+              ) as server_response_info:
+                  await control.click(timeout=30000)
 
-              # DropDrive's server list is returned by JSON, not rendered as
-              # selectable text in the page. Capture and inspect that API response.
-              server_api = next(
-                  (item["url"] for item in reversed(responses)
-                   if "/download-servers" in item["url"]),
-                  None,
-              )
-              if not server_api:
+              server_response = await server_response_info.value
+              server_api = server_response.url
+              if not server_response.ok:
                   raise RuntimeError(
-                      f"{label}: DropDrive did not expose its download-servers API. "
-                      f"Captured responses: {responses[-30:]}"
+                      f"{label}: download-servers API returned HTTP "
+                      f"{server_response.status}: {server_api}"
                   )
-
-              api_response = await context.request.get(server_api, timeout=60000)
-              if not api_response.ok:
-                  raise RuntimeError(
-                      f"{label}: download-servers API returned HTTP {api_response.status}: "
-                      f"{server_api}"
-                  )
-              server_data = await api_response.json()
+              server_data = await server_response.json()
+              print(f"{label}: confirmed server API: {server_api}")
               print(f"{label}: DropDrive server API JSON: {server_data!r}")
 
-              # Each CDN entry is only a server origin. Exchange its ID for a
-              # short-lived download URL through DropDrive's download-token API.
+              # Do not guess the follow-up route. Select a server in the real
+              # chooser and capture the exact download API request made by the
+              # current DropDrive frontend (this also avoids stale bundle paths).
               file_id = url.rstrip("/").split("/")[-1]
-              origin = await page.evaluate("() => window.location.origin")
               servers = server_data.get("servers", [])
+              if not servers:
+                  raise RuntimeError(
+                      f"{label}: download-servers returned no servers: {server_data!r}"
+                  )
+
               download_url = None
               token_errors = []
-
               for server in servers:
                   server_id = server.get("id") or server.get("serverId")
+                  server_name = server.get("name") or str(server_id or "unknown")
                   if not server_id:
+                      token_errors.append(f"{server_name}: missing server ID")
                       continue
 
-                  token_endpoint = f"{origin}/api/files/{file_id}/download-token"
-                  print(f"{label}: requesting download token from server {server.get('name', server_id)}")
+                  # Server names are rendered by the chooser. The click invokes
+                  # the frontend's own request with its required method/body.
+                  server_option = page.get_by_text(server_name, exact=True).last
                   try:
-                      token_response = await context.request.post(
-                          token_endpoint,
-                          data={
-                              "pwd": "",
-                              "storageServerId": server_id,
-                              "purpose": "download",
-                          },
-                          headers={"Referer": page.url},
+                      await server_option.wait_for(state="visible", timeout=15000)
+                      async with page.expect_response(
+                          lambda response: (
+                              f"/api/files/{file_id}/" in response.url
+                              and "download" in response.url.lower()
+                          ),
                           timeout=60000,
+                      ) as download_api_info:
+                          await server_option.click(timeout=30000)
+
+                      download_api_response = await download_api_info.value
+                      confirmed_endpoint = download_api_response.url
+                      print(
+                          f"{label}: frontend selected {server_name}; "
+                          f"confirmed endpoint: {confirmed_endpoint}; "
+                          f"HTTP {download_api_response.status}"
                       )
-                      if not token_response.ok:
+                      if not download_api_response.ok and download_api_response.status not in (301, 302, 303, 307, 308):
                           token_errors.append(
-                              f"{server.get('name', server_id)}: HTTP {token_response.status}"
+                              f"{server_name}: {confirmed_endpoint} returned "
+                              f"HTTP {download_api_response.status}"
                           )
                           continue
 
-                      token_data = await token_response.json()
-                      candidate = token_data.get("downloadUrl") or token_data.get("download_url")
-                      if not candidate:
-                          token_errors.append(
-                              f"{server.get('name', server_id)}: response had no downloadUrl"
-                          )
-                          continue
+                      location = download_api_response.headers.get("location")
+                      try:
+                          download_data = await download_api_response.json()
+                      except Exception:
+                          download_data = {}
 
-                      download_url = candidate
-                      break
+                      candidate = (
+                          download_data.get("downloadUrl")
+                          or download_data.get("download_url")
+                          or download_data.get("url")
+                          or (download_data.get("data") or {}).get("downloadUrl")
+                          or location
+                      )
+                      if candidate:
+                          from urllib.parse import urljoin
+                          download_url = urljoin(page.url, candidate)
+                          break
+
+                      token_errors.append(
+                          f"{server_name}: {confirmed_endpoint} returned no "
+                          f"download URL; response={download_data!r}"
+                      )
                   except Exception as exc:
-                      token_errors.append(f"{server.get('name', server_id)}: {exc}")
+                      token_errors.append(f"{server_name}: {exc}")
                       continue
 
               if not download_url:
