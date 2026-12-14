@@ -76,155 +76,67 @@ jobs:
           "$BASE_PY" -m venv "$RUNNER_TEMP/batman-venv"
           PY="$RUNNER_TEMP/batman-venv/bin/python"
           "$PY" -m pip install --upgrade pip
-          "$PY" -m pip install lz4 "capstone>=5,<6" fonttools nsz zbic "backports.zstd; python_version < '3.14'" playwright
-          "$PY" -m playwright install chromium
+          "$PY" -m pip install lz4 "capstone>=5,<6" fonttools nsz zbic "backports.zstd; python_version < '3.14'"
           "$PY" -m pip cache purge || true
           brew cleanup -s || true
           rm -rf "$HOME/Library/Caches/pip" "$HOME/Library/Caches/Homebrew"
           echo "PYTHON_BIN=$PY" >> "$GITHUB_ENV"
           df -h "$RUNNER_TEMP"
 
-      - name: Download Batman NSP and prod.keys through their individual DropDrive pages
+      - name: Download Batman NSP and restore prod.keys from GitHub secret
         shell: bash
-        timeout-minutes: 20
+        timeout-minutes: 240
+        env:
+          PROD_KEYS_SECRET: ${{ secrets.PROD_KEYS }}
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/batman-input" "$RUNNER_TEMP/output"
-          export INPUT_DIR="$RUNNER_TEMP/batman-input"
-          export NSP_URL="${{ inputs.nsp_url }}"
-          export KEYS_URL="https://dropdrive.rip/d/jZXSCTbl"
+          NSP_URL="${{ inputs.nsp_url }}"
+          NSP="$RUNNER_TEMP/batman-input/Batman-Arkham-Asylum-base-v0.nsp"
+          KEYS="$RUNNER_TEMP/batman-input/prod.keys"
 
-          NSP="$INPUT_DIR/Batman-Arkham-Asylum-base-v0.nsp"
-          echo "[Batman] Downloading base NSP from supplied signed URL..."
+          if [ -z "${PROD_KEYS_SECRET:-}" ]; then
+            echo "::error::GitHub Actions secret PROD_KEYS is missing or empty."
+            exit 1
+          fi
+
+          echo "[Batman] Downloading base NSP from supplied signed R2 URL..."
           curl --fail --location --show-error --retry 3 --retry-delay 5 --connect-timeout 30 --max-time 14400 "$NSP_URL" --output "$NSP"
           test -s "$NSP"
-          echo "[Batman] NSP download complete: $(stat -f%z "$NSP") bytes"
-
-          "$PYTHON_BIN" - <<'PY'
-          import asyncio
-          import os
-          import re
-          from pathlib import Path
-          from playwright.async_api import async_playwright
-
-          FILES = [
-              {"label": "prod.keys", "url": os.environ["KEYS_URL"],
-               "name": "prod.keys", "minimum": 100},
-          ]
-
-          async def main():
-              out = Path(os.environ["INPUT_DIR"])
-              async with async_playwright() as p:
-                  browser = await p.chromium.launch(headless=True)
-                  context = await browser.new_context(accept_downloads=True)
-                  page = await context.new_page()
-                  page.set_default_timeout(30000)
-
-                  for item in FILES:
-                      print(f"[DropDrive] Opening individual {item['label']} page: {item['url']}", flush=True)
-                      response = await page.goto(item["url"], wait_until="domcontentloaded", timeout=120000)
-                      print(f"[DropDrive] page HTTP {response.status if response else 'unknown'}", flush=True)
-                      try:
-                          await page.wait_for_load_state("networkidle", timeout=30000)
-                      except Exception:
-                          print("[DropDrive] Page kept network activity; continuing with rendered page.", flush=True)
-                      await page.wait_for_timeout(1500)
-
-                      controls = page.locator("button:visible, a:visible, [role='button']:visible")
-                      candidates = []
-                      for i in range(await controls.count()):
-                          el = controls.nth(i)
-                          label = " ".join((await el.inner_text()).split())
-                          if re.search(r"download", label, re.I) and not re.search(r"bulk", label, re.I):
-                              candidates.append((el, label))
-                      if not candidates:
-                          body = (await page.locator("body").inner_text())[:6000]
-                          await page.screenshot(path=str(Path(os.environ["RUNNER_TEMP"]) / f"dropdrive-{item['name']}.png"), full_page=True)
-                          raise RuntimeError(f"No visible per-file Download control on {item['label']} page. Body: {body!r}")
-
-                      download_queue = asyncio.Queue()
-                      response_log = []
-                      def watch_download(p):
-                          p.on("download", lambda d: download_queue.put_nowait(d))
-                      watch_download(page)
-                      context.on("page", watch_download)
-                      page.on("response", lambda r: response_log.append(
-                          (r.status, r.url[:500], r.headers.get("content-type", ""),
-                           r.headers.get("content-disposition", ""), r.headers.get("location", "")))
-                          if re.search(r"download|file|token|server|api", r.url, re.I) else None)
-
-                      button, label = candidates[-1]
-                      print(f"[DropDrive] Clicking visible control {label[:160]!r}", flush=True)
-                      await button.click(timeout=30000, no_wait_after=True)
-                      print("[DropDrive] Click returned; watching browser tabs and download requests for 180 seconds.", flush=True)
-
-                      # Some DropDrive pages open a second tab or perform an API hand-off.
-                      # Listen at the browser-context level so a download from a popup is caught too.
-                      deadline = asyncio.get_running_loop().time() + 180
-                      download = None
-                      while asyncio.get_running_loop().time() < deadline:
-                          try:
-                              download = await asyncio.wait_for(download_queue.get(), timeout=5)
-                              break
-                          except asyncio.TimeoutError:
-                              pass
-                          pages = context.pages
-                          for popup in pages:
-                              if popup is page or popup.is_closed():
-                                  continue
-                              try:
-                                  print(f"[DropDrive] Popup/navigation URL: {popup.url[:500]}", flush=True)
-                                  # A popup may show a second confirmation/download control.
-                                  pop_controls = popup.locator("button:visible, a:visible, [role='button']:visible")
-                                  for i in range(await pop_controls.count()):
-                                      el = pop_controls.nth(i)
-                                      txt = " ".join((await el.inner_text()).split())
-                                      if re.search(r"download", txt, re.I) and not re.search(r"bulk", txt, re.I):
-                                          print(f"[DropDrive] Activating popup control {txt[:120]!r}", flush=True)
-                                          await el.click(timeout=10000, no_wait_after=True)
-                                          break
-                              except Exception as e:
-                                  print(f"[DropDrive] Popup inspection: {type(e).__name__}: {e}", flush=True)
-                          if response_log and len(response_log) <= 20:
-                              pass
-
-                      if download is None:
-                          body = (await page.locator("body").inner_text())[:6000]
-                          print("[DropDrive] Relevant network responses:", flush=True)
-                          for status, url, ctype, disposition, location in response_log[-40:]:
-                              print(f"[DropDrive] HTTP {status} type={ctype!r} disposition={disposition!r} location={location!r} url={url}", flush=True)
-                          await page.screenshot(path=str(Path(os.environ["RUNNER_TEMP"]) / f"dropdrive-failure-{item['name']}.png"), full_page=True)
-                          raise RuntimeError(f"No browser download event after clicking {item['label']} control. Page URL={page.url!r}; body={body!r}")
-
-                      destination = out / item["name"]
-                      await download.save_as(str(destination))
-                      size = destination.stat().st_size
-                      if size < item["minimum"]:
-                          raise RuntimeError(f"{item['label']} download too small: {size} bytes")
-                      print(f"[DropDrive] Saved {item['label']}: {size} bytes", flush=True)
-
-                  await browser.close()
-
-          asyncio.run(main())
-          PY
-
-          KEYS="$INPUT_DIR/prod.keys"
-          echo "Validating downloaded NSP and prod.keys..."
-          test -s "$NSP"
-          test -s "$KEYS"
-          NSP_BYTES="$(stat -f%z "$NSP")"
           if [ "$(head -c 4 "$NSP")" != "PFS0" ]; then
             echo "::error::Batman download is not an NSP/PFS0 container."
             file "$NSP" || true
             exit 1
           fi
-          if head -c 32 "$KEYS" | grep -qiE '<!doctype|<html|access denied'; then
-            echo "::error::prod.keys download returned HTML, not key data."
-            exit 1
-          fi
+          echo "[Batman] NSP download complete: $(stat -f%z "$NSP") bytes"
+
+          # Accept either a raw prod.keys text secret or a Base64-encoded file.
+          "$PYTHON_BIN" - <<'PY'
+          import base64
+          import os
+          from pathlib import Path
+
+          value = os.environ["PROD_KEYS_SECRET"]
+          raw = value.encode("utf-8")
+          compact = "".join(value.split())
+          try:
+              decoded = base64.b64decode(compact, validate=True)
+              if decoded and (b"=" in decoded or b"master_key" in decoded.lower()):
+                  raw = decoded
+          except Exception:
+              pass
+
+          if len(raw) < 100:
+              raise SystemExit("PROD_KEYS secret is too short to be a valid keys file.")
+          if raw.lstrip().lower().startswith((b"<!doctype", b"<html")):
+              raise SystemExit("PROD_KEYS secret contains HTML, not key data.")
+          Path(os.environ["RUNNER_TEMP"], "batman-input", "prod.keys").write_bytes(raw)
+          print(f"[Batman] Restored prod.keys from Actions secret ({len(raw)} bytes); contents hidden.")
+          PY
+
           chmod 600 "$KEYS"
-          echo "Verified Batman NSP: $NSP_BYTES bytes (PFS0)."
-          echo "prod.keys downloaded; contents were not printed."
+          test -s "$KEYS"
+          echo "[Batman] Verified NSP and secret-backed prod.keys."
           df -h "$RUNNER_TEMP"
 
       - name: Build unsigned iPhone IPA (base game only, v0)
