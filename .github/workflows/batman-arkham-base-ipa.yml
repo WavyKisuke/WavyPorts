@@ -205,7 +205,22 @@ jobs:
                       try:
                           candidate = await asyncio.wait_for(revealed.get(), timeout=1)
                           if candidate.startswith(("http://", "https://")):
-                              print(f"[DropDrive JSON link candidate] {candidate[:500]}", flush=True)
+                              from urllib.parse import urlparse
+                              parsed_candidate = urlparse(candidate)
+                              host = (parsed_candidate.hostname or "").lower()
+                              if (parsed_candidate.scheme == "https" and
+                                  (host == "dropdrive.rip" or host.endswith(".dropdrive.rip"))):
+                                  link_url = candidate
+                                  print(
+                                      f"[DropDrive first-party API link accepted] "
+                                      f"{candidate[:500]}",
+                                      flush=True,
+                                  )
+                                  break
+                              print(
+                                  f"[Ignoring non-first-party API URL] {candidate[:300]}",
+                                  flush=True,
+                              )
                       except asyncio.TimeoutError:
                           pass
 
