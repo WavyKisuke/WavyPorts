@@ -88,8 +88,11 @@ jobs:
 
           "$PYTHON_BIN" - <<'PY'
           import asyncio
+          import json
           import os
           from pathlib import Path
+          from urllib.parse import urljoin
+
           from playwright.async_api import async_playwright
 
           FILES = [
@@ -107,204 +110,177 @@ jobs:
               },
           ]
 
-          async def download_one(page, context, item, destination, diagnostics):
-              print(f"\\n=== DropDrive file: {item['label']} ===", flush=True)
+          def extract_urls(value):
+              found = []
+              if isinstance(value, dict):
+                  for key, child in value.items():
+                      if isinstance(child, str) and child.startswith(("http://", "https://")):
+                          if any(word in key.lower() for word in ("url", "link", "download", "server", "token")):
+                              found.append(child)
+                      else:
+                          found.extend(extract_urls(child))
+              elif isinstance(value, list):
+                  for child in value:
+                      found.extend(extract_urls(child))
+              return found
+
+          async def download_one(page, item, destination, diagnostics):
+              print(f"\n=== DropDrive file: {item['label']} ===", flush=True)
               button = page.locator(
                   f'button[onclick*="{item["id"]}"][onclick*="openFolderFile"]'
               )
               await button.wait_for(state="visible", timeout=30000)
-              print("Found individual file row button; opening its download dialog.", flush=True)
-              # Do not let Playwright wait for a navigation that the click handler
-              # may intentionally start in the background.
               await button.click(timeout=20000, no_wait_after=True)
 
               download_button = page.locator("#downloadBtn")
-              try:
-                  await download_button.wait_for(state="visible", timeout=20000)
-              except Exception as exc:
-                  body = await page.locator("body").inner_text()
-                  html = await page.content()
-                  (diagnostics / f"{item['filename']}.after-open.html").write_text(html)
-                  await page.screenshot(path=str(diagnostics / f"{item['filename']}.after-open.png"), full_page=True)
-                  raise RuntimeError(
-                      f"Dialog did not expose #downloadBtn within 20 seconds for "
-                      f"{item['label']}. Current page text: {body[:2500]!r}"
-                  ) from exc
+              await download_button.wait_for(state="visible", timeout=20000)
+              await page.wait_for_function(
+                  """() => {
+                      const el = document.querySelector('#downloadBtn');
+                      return !!el && !el.disabled &&
+                        getComputedStyle(el).display !== 'none';
+                  }""",
+                  timeout=30000,
+              )
 
-              print("Download dialog opened.", flush=True)
-              print("Dialog button:", (await download_button.evaluate(
-                  "(el) => el.outerHTML"
-              ))[:1200], flush=True)
-              try:
-                  await page.wait_for_function(
-                      """() => {
-                          const el = document.querySelector('#downloadBtn');
-                          return !!el && !el.disabled &&
-                              getComputedStyle(el).display !== 'none';
-                      }""",
-                      timeout=30000,
-                  )
-              except Exception as exc:
-                  html = await page.content()
-                  (diagnostics / f"{item['filename']}.disabled.html").write_text(html)
-                  raise RuntimeError(
-                      f"DropDrive #downloadBtn stayed disabled for {item['label']}. "
-                      "Saved the dialog HTML in the diagnostics artifact."
-                  ) from exc
+              revealed = asyncio.Queue()
 
-              print("Clicking #downloadBtn; monitoring the page and download-related API responses for the revealed link (up to 180 seconds).", flush=True)
-          revealed_urls = asyncio.Queue()
-
-          async def inspect_response(response):
-              try:
-                  url = response.url
-                  headers = await response.all_headers()
-                  location = headers.get("location", "")
-                  if location.startswith("http"):
-                      await revealed_urls.put(location)
-                  content_type = headers.get("content-type", "").lower()
-                  if "json" in content_type or "text" in content_type:
-                      payload = await response.json() if "json" in content_type else None
-                      if payload is not None:
-                          def collect_urls(value):
-                              found = []
-                              if isinstance(value, dict):
-                                  for key, child in value.items():
-                                      if isinstance(child, str) and child.startswith("http") and (
-                                          any(word in key.lower() for word in ("url", "link", "download", "server", "token"))
-                                          or any(word in child.lower() for word in ("download", "file", "token"))
-                                      ):
-                                          found.append(child)
-                                      else:
-                                          found.extend(collect_urls(child))
-                              elif isinstance(value, list):
-                                  for child in value:
-                                      found.extend(collect_urls(child))
-                              return found
-                          for candidate in collect_urls(payload):
-                              await revealed_urls.put(candidate)
-              except Exception:
-                  # A non-JSON response or an expired response body is not fatal;
-                  # the DOM observer below may still see the generated anchor.
-                  pass
-
-          page.on("response", inspect_response)
-          try:
-              await download_button.click(timeout=20000, no_wait_after=True)
-              deadline = asyncio.get_running_loop().time() + 180
-              link_url = None
-
-              while asyncio.get_running_loop().time() < deadline and not link_url:
-                  # First check anchors and data attributes inserted by the
-                  # site's own click handler.
-                  dom_url = await page.evaluate(
-                      """() => {
-                          const nodes = [...document.querySelectorAll(
-                              'a[href], [data-download-url], [data-url]'
-                          )];
-                          for (const node of nodes) {
-                              const raw = node.href ||
-                                  node.getAttribute('data-download-url') ||
-                                  node.getAttribute('data-url') || '';
-                              if (!/^https?:\\/\\//i.test(raw)) continue;
-                              const parsed = new URL(raw, location.href);
-                              const text = (node.innerText || node.textContent || '').toLowerCase();
-                              if (/download|file|token/i.test(
-                                  parsed.pathname + parsed.search + text
-                              )) return parsed.href;
-                          }
-                          return null;
-                      }"""
-                  )
-                  if dom_url:
-                      link_url = dom_url
-                      break
-
+              async def inspect_response(response):
                   try:
-                      candidate = await asyncio.wait_for(revealed_urls.get(), timeout=1)
-                      if candidate.startswith("http") and any(
-                          word in candidate.lower() for word in ("download", "file", "token")
-                      ):
-                          link_url = candidate
-                  except asyncio.TimeoutError:
+                      url = response.url
+                      headers = await response.all_headers()
+                      location = headers.get("location", "")
+                      if location.startswith(("http://", "https://")):
+                          await revealed.put(location)
+                      content_type = headers.get("content-type", "").lower()
+                      if "json" in content_type:
+                          payload = await response.json()
+                          for candidate in extract_urls(payload):
+                              await revealed.put(candidate)
+                          if any(x in url.lower() for x in ("captcha", "verification")):
+                              print(
+                                  f"DropDrive verification endpoint responded "
+                                  f"with HTTP {response.status}; human verification "
+                                  "may be required.",
+                                  flush=True,
+                              )
+                  except Exception:
                       pass
 
-              if not link_url:
-                  raise TimeoutError("No download URL appeared in the page or download-related API responses within 180 seconds.")
+              page.on("response", inspect_response)
+              try:
+                  print("Clicking Download and waiting for the site response/link (180 seconds).", flush=True)
+                  await download_button.click(timeout=20000, no_wait_after=True)
+                  deadline = asyncio.get_running_loop().time() + 180
+                  link_url = None
 
-              print("DropDrive revealed a download link; URL is intentionally redacted from logs.", flush=True)
-              async with page.expect_download(timeout=180000) as download_info:
-                  await page.goto(link_url, wait_until="commit", timeout=180000)
-              download = await download_info.value
-          except Exception as exc:
-              body = await page.locator("body").inner_text()
-              html = await page.content()
-              (diagnostics / f"{item['filename']}.after-download-click.html").write_text(html)
-              await page.screenshot(path=str(diagnostics / f"{item['filename']}.after-download-click.png"), full_page=True)
-              raise RuntimeError(
-                  f"DropDrive did not expose a usable download URL after clicking "
-                  f"the download button for {item['label']}. Page text: {body[:2500]!r}"
-              ) from exc
-          finally:
-              page.remove_listener("response", inspect_response)
+                  while asyncio.get_running_loop().time() < deadline and not link_url:
+                      dom_url = await page.evaluate(
+                          """() => {
+                              const nodes = [...document.querySelectorAll(
+                                'a[href], [data-download-url], [data-url]'
+                              )];
+                              for (const node of nodes) {
+                                const raw = node.href ||
+                                  node.getAttribute('data-download-url') ||
+                                  node.getAttribute('data-url') || '';
+                                if (!/^https?:\\/\\//i.test(raw)) continue;
+                                const parsed = new URL(raw, location.href);
+                                const text = (node.innerText || node.textContent || '').toLowerCase();
+                                if (/download|file|token/i.test(
+                                  parsed.pathname + parsed.search + text
+                                )) return parsed.href;
+                              }
+                              return null;
+                          }"""
+                      )
+                      if dom_url:
+                          link_url = dom_url
+                          break
+                      try:
+                          candidate = await asyncio.wait_for(revealed.get(), timeout=1)
+                          if candidate.startswith(("http://", "https://")):
+                              link_url = urljoin(page.url, candidate)
+                      except asyncio.TimeoutError:
+                          pass
 
-          print(
-              f"Browser download event received: {download.suggested_filename}",
-              flush=True,
-          )
-          await download.save_as(str(destination))
-          failure = await download.failure()
-          if failure:
-              raise RuntimeError(
-                  f"DropDrive transfer failed for {item['label']}: {failure}"
-              )
-          print(f"Saved {item['label']}: {size} bytes", flush=True)
-              if size < item["minimum"]:
-                  raise RuntimeError(
-                      f"{item['label']} download is too small ({size} bytes). "
-                      "The server may have returned an HTML/error page."
-                  )
-              print(f"Validated minimum size for {item['label']}.", flush=True)
+                  if not link_url:
+                      body = await page.locator("body").inner_text()
+                      html = await page.content()
+                      (diagnostics / f"{item['filename']}.after-download-click.html").write_text(html)
+                      await page.screenshot(
+                          path=str(diagnostics / f"{item['filename']}.after-download-click.png"),
+                          full_page=True,
+                      )
+                      if any(word in body.lower() for word in ("captcha", "verification", "verify you are human")):
+                          raise RuntimeError(
+                              "DropDrive is requiring CAPTCHA/download verification. "
+                              "The workflow cannot complete that human check automatically; "
+                              "complete the verification through DropDrive's supported process."
+                          )
+                      raise TimeoutError(
+                          "DropDrive did not reveal a download link within 180 seconds. "
+                          f"Visible page text: {body[:1800]!r}"
+                      )
+
+                  print("A candidate download URL appeared; testing it as a browser download.", flush=True)
+                  async with page.expect_download(timeout=180000) as info:
+                      await page.goto(link_url, wait_until="commit", timeout=180000)
+                  download = await info.value
+                  await download.save_as(str(destination))
+                  failure = await download.failure()
+                  if failure:
+                      raise RuntimeError(f"Browser transfer failed: {failure}")
+
+                  size = destination.stat().st_size
+                  print(f"Saved {item['label']}: {size} bytes", flush=True)
+                  if size < item["minimum"]:
+                      raise RuntimeError(
+                          f"{item['label']} download is too small ({size} bytes); "
+                          "the server may have returned an error page."
+                      )
+                  print(f"Validated minimum size for {item['label']}.", flush=True)
+              finally:
+                  page.remove_listener("response", inspect_response)
 
           async def main():
               out = Path(os.environ["INPUT_DIR"])
               diagnostics = Path(os.environ["RUNNER_TEMP"]) / "dropdrive-diagnostics"
               diagnostics.mkdir(parents=True, exist_ok=True)
+
               async with async_playwright() as p:
                   browser = await p.chromium.launch(headless=True)
                   context = await browser.new_context(accept_downloads=True)
                   page = await context.new_page()
                   page.set_default_timeout(30000)
-                  page.on("console", lambda msg: print(f"[browser console:{msg.type}] {msg.text[:500]}", flush=True))
-                  page.on("pageerror", lambda exc: print(f"[browser pageerror] {exc}", flush=True))
-                  page.on("requestfailed", lambda req: print(f"[request failed] {req.method} {req.url[:300]} :: {req.failure}", flush=True))
-                  page.on("response", lambda resp: print(f"[HTTP {resp.status}] {resp.request.method} {resp.url[:300]}", flush=True) if any(x in resp.url.lower() for x in ("download", "file", "/api/")) else None)
-                  print(f"Opening DropDrive shared folder: {os.environ['FOLDER_URL']}")
+                  page.on("console", lambda msg: print(
+                      f"[browser console:{msg.type}] {msg.text[:500]}", flush=True
+                  ))
+                  page.on("pageerror", lambda exc: print(
+                      f"[browser pageerror] {exc}", flush=True
+                  ))
+                  page.on("requestfailed", lambda req: print(
+                      f"[request failed] {req.method} {req.url[:300]} :: {req.failure}",
+                      flush=True,
+                  ))
+
+                  print(f"Opening DropDrive shared folder: {os.environ['FOLDER_URL']}", flush=True)
                   response = await page.goto(
                       os.environ["FOLDER_URL"],
                       wait_until="domcontentloaded",
                       timeout=90000,
                   )
-                  if response:
-                      print(f"Folder page HTTP status: {response.status}")
-                      if response.status >= 400:
-                          raise RuntimeError(
-                              f"DropDrive folder page returned HTTP {response.status}"
-                          )
-                  await page.wait_for_timeout(5000)
-                  print(f"DropDrive page title: {await page.title()}")
-                  body = await page.locator("body").inner_text()
-                  print("DropDrive folder listing:")
-                  print(body[:6000])
-                  if "Premium" in body and "Download Folder" in body:
-                      print(
-                          "Folder archive requires Premium; bypassing it and "
-                          "downloading the two listed files separately."
+                  if response and response.status >= 400:
+                      raise RuntimeError(
+                          f"DropDrive folder page returned HTTP {response.status}"
                       )
+                  await page.wait_for_timeout(5000)
+                  print(f"DropDrive page title: {await page.title()}", flush=True)
+                  print((await page.locator("body").inner_text())[:6000], flush=True)
 
                   for item in FILES:
                       await download_one(
-                          page, context, item, out / item["filename"], diagnostics
+                          page, item, out / item["filename"], diagnostics
                       )
 
                   await context.close()
