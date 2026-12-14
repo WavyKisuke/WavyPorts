@@ -124,7 +124,7 @@ jobs:
                       found.extend(extract_urls(child))
               return found
 
-          async def download_one(page, item, destination, diagnostics):
+          async def download_one(context, page, item, destination, diagnostics):
               print(f"\n=== DropDrive file: {item['label']} ===", flush=True)
               button = page.locator(
                   f'button[onclick*="{item["id"]}"][onclick*="openFolderFile"]'
@@ -373,7 +373,7 @@ jobs:
 
                   for item in FILES:
                       await download_one(
-                          page, item, out / item["filename"], diagnostics
+                          context, page, item, out / item["filename"], diagnostics
                       )
 
                   await context.close()
