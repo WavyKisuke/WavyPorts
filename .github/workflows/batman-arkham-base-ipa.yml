@@ -267,7 +267,7 @@ jobs:
                           )
                       print(f"Validated minimum size for {item['label']}.", flush=True)
                       return
-                  if not link_url:
+                  if not download_task.done():
                       download_task.cancel()
                       await asyncio.gather(download_task, return_exceptions=True)
                   if not link_url:
