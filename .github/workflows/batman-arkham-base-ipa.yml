@@ -70,7 +70,7 @@ jobs:
           PY="$RUNNER_TEMP/batman-venv/bin/python"
           "$PY" -m pip install --upgrade pip
           "$PY" -m pip install lz4 "capstone>=5,<6" fonttools nsz zbic "backports.zstd; python_version < '3.14'" playwright
-          "$PY" -m playwright install chromium
+          "$PY" -m playwright install webkit
           "$PY" -m pip cache purge || true
           brew cleanup -s || true
           rm -rf "$HOME/Library/Caches/pip" "$HOME/Library/Caches/Homebrew"
@@ -283,7 +283,7 @@ jobs:
               diagnostics.mkdir(parents=True, exist_ok=True)
 
               async with async_playwright() as p:
-                  browser = await p.chromium.launch(headless=True)
+                  browser = await p.webkit.launch(headless=True)
                   context = await browser.new_context(accept_downloads=True)
                   page = await context.new_page()
                   page.set_default_timeout(30000)
