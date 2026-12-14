@@ -13,7 +13,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: batman-base-dropdrive-ipa
+  group: batman-base-dropdrive-ipa-download-v2
   cancel-in-progress: false
 
 jobs:
