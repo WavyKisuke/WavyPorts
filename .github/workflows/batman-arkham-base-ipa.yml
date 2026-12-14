@@ -173,14 +173,34 @@ jobs:
 
               page.on("response", inspect_response)
               try:
-                  print("Clicking the file's Download button and waiting for DropDrive's generated link.", flush=True)
+                  print(
+                      "Clicking Download and waiting for the browser's actual download event "
+                      "or a generated first-party link.",
+                      flush=True,
+                  )
+                  # DropDrive may start the transfer directly from its click handler.
+                  # Capture Playwright's download event instead of requiring an anchor.
+                  download_task = asyncio.create_task(
+                      page.wait_for_event("download", timeout=180000)
+                  )
                   await download_button.click(timeout=20000, no_wait_after=True)
 
                   deadline = asyncio.get_running_loop().time() + 180
                   link_url = None
+                  direct_download = None
                   while asyncio.get_running_loop().time() < deadline and not link_url:
-                      # Only accept a real anchor created by the page. Ignore unrelated
-                      # ad/analytics responses and arbitrary URL fields from third parties.
+                      if download_task.done():
+                          try:
+                              direct_download = download_task.result()
+                          except Exception as exc:
+                              print(
+                                  f"[direct download event not received] {type(exc).__name__}: {exc}",
+                                  flush=True,
+                              )
+                          if direct_download is not None:
+                              break
+
+                      # Some DropDrive versions reveal a generated first-party link.
                       dom_url = await page.evaluate(
                           """() => {
                               const nodes = [...document.querySelectorAll('a[href]')];
@@ -224,6 +244,32 @@ jobs:
                       except asyncio.TimeoutError:
                           pass
 
+                  if direct_download is None and download_task.done():
+                      try:
+                          direct_download = download_task.result()
+                      except Exception:
+                          direct_download = None
+
+                  if direct_download is not None:
+                      await direct_download.save_as(str(destination))
+                      failure = await direct_download.failure()
+                      if failure:
+                          raise RuntimeError(f"DropDrive browser transfer failed: {failure}")
+                      size = destination.stat().st_size
+                      print(
+                          f"Saved {item['label']} from direct browser download event: {size} bytes",
+                          flush=True,
+                      )
+                      if size < item["minimum"]:
+                          raise RuntimeError(
+                              f"{item['label']} download is too small ({size} bytes); "
+                              "the server may have returned an error page."
+                          )
+                      print(f"Validated minimum size for {item['label']}.", flush=True)
+                      return
+                  if not link_url:
+                      download_task.cancel()
+                      await asyncio.gather(download_task, return_exceptions=True)
                   if not link_url:
                       body = await page.locator("body").inner_text()
                       (diagnostics / f"{item['filename']}.after-download-click.html").write_text(await page.content())
