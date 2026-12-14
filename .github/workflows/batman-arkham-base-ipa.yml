@@ -70,60 +70,108 @@ jobs:
           "$BASE_PY" -m venv "$RUNNER_TEMP/batman-venv"
           PY="$RUNNER_TEMP/batman-venv/bin/python"
           "$PY" -m pip install --upgrade pip
-          "$PY" -m pip install lz4 "capstone>=5,<6" fonttools nsz zbic "backports.zstd; python_version < '3.14'"
+          "$PY" -m pip install lz4 "capstone>=5,<6" fonttools nsz zbic "backports.zstd; python_version < '3.14'" playwright
+          "$PY" -m playwright install chromium
           "$PY" -m pip cache purge || true
           brew cleanup -s || true
           rm -rf "$HOME/Library/Caches/pip" "$HOME/Library/Caches/Homebrew"
           echo "PYTHON_BIN=$PY" >> "$GITHUB_ENV"
           df -h "$RUNNER_TEMP"
 
-      - name: Download Batman base NSP and prod.keys from DropDrive
+      - name: Download Batman NSP and prod.keys through their individual DropDrive pages
         shell: bash
+        timeout-minutes: 90
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/batman-input" "$RUNNER_TEMP/output"
-          NSP="$RUNNER_TEMP/batman-input/Batman-Arkham-Asylum-base-v0.nsp"
-          KEYS="$RUNNER_TEMP/batman-input/prod.keys"
-          NSP_URL="https://dropdrive.rip/d/dNntYz1N"
-          KEYS_URL="https://dropdrive.rip/d/jZXSCTbl"
+          export INPUT_DIR="$RUNNER_TEMP/batman-input"
+          export NSP_URL="https://dropdrive.rip/d/dNntYz1N"
+          export KEYS_URL="https://dropdrive.rip/d/jZXSCTbl"
 
-          echo "Downloading Batman base game share..."
-          curl --fail --location --show-error \
-            --connect-timeout 60 --max-time 21600 \
-            --retry 5 --retry-all-errors --retry-delay 10 \
-            --output "$NSP" "$NSP_URL"
+          "$PYTHON_BIN" - <<'PY'
+          import asyncio
+          import os
+          import re
+          from pathlib import Path
+          from playwright.async_api import async_playwright
 
-          echo "Validating NSP container header and size..."
+          FILES = [
+              {"label": "Batman NSP", "url": os.environ["NSP_URL"],
+               "name": "Batman-Arkham-Asylum-base-v0.nsp", "minimum": 1_000_000_000},
+              {"label": "prod.keys", "url": os.environ["KEYS_URL"],
+               "name": "prod.keys", "minimum": 100},
+          ]
+
+          async def main():
+              out = Path(os.environ["INPUT_DIR"])
+              async with async_playwright() as p:
+                  browser = await p.chromium.launch(headless=True)
+                  context = await browser.new_context(accept_downloads=True)
+                  page = await context.new_page()
+                  page.set_default_timeout(30000)
+
+                  for item in FILES:
+                      print(f"[DropDrive] Opening individual {item['label']} page: {item['url']}", flush=True)
+                      response = await page.goto(item["url"], wait_until="domcontentloaded", timeout=120000)
+                      print(f"[DropDrive] page HTTP {response.status if response else 'unknown'}", flush=True)
+                      await page.wait_for_load_state("networkidle", timeout=60000)
+                      await page.wait_for_timeout(2000)
+
+                      # The /d/ URL is a share page, not necessarily the file bytes.
+                      # Activate the visible per-file download control in the normal browser flow.
+                      controls = page.locator("button:visible, a:visible, [role='button']:visible")
+                      candidates = []
+                      for i in range(await controls.count()):
+                          el = controls.nth(i)
+                          label = " ".join((await el.inner_text()).split())
+                          if re.search(r"download", label, re.I) and not re.search(r"bulk", label, re.I):
+                              candidates.append((el, label))
+                      if not candidates:
+                          body = (await page.locator("body").inner_text())[:6000]
+                          await page.screenshot(path=str(Path(os.environ["RUNNER_TEMP"]) / f"dropdrive-{item['name']}.png"), full_page=True)
+                          raise RuntimeError(f"No visible per-file Download control on {item['label']} share page. Body text: {body!r}")
+
+                      button, label = candidates[-1]
+                      print(f"[DropDrive] Activating visible control {label[:160]!r}", flush=True)
+                      try:
+                          async with page.expect_download(timeout=90 * 60 * 1000) as info:
+                              await button.click()
+                          download = await info.value
+                          destination = out / item["name"]
+                          await download.save_as(str(destination))
+                      except Exception as exc:
+                          body = (await page.locator("body").inner_text())[:6000]
+                          await page.screenshot(path=str(Path(os.environ["RUNNER_TEMP"]) / f"dropdrive-failure-{item['name']}.png"), full_page=True)
+                          raise RuntimeError(f"DropDrive did not deliver a browser download for {item['label']}: {exc}. Page text: {body!r}") from exc
+
+                      size = destination.stat().st_size
+                      if size < item["minimum"]:
+                          raise RuntimeError(f"{item['label']} download too small: {size} bytes")
+                      print(f"[DropDrive] Saved {item['label']}: {size} bytes", flush=True)
+
+                  await browser.close()
+
+          asyncio.run(main())
+          PY
+
+          NSP="$INPUT_DIR/Batman-Arkham-Asylum-base-v0.nsp"
+          KEYS="$INPUT_DIR/prod.keys"
+          echo "Validating downloaded NSP and prod.keys..."
           test -s "$NSP"
-          NSP_BYTES="$(stat -f%z "$NSP")"
-          MAGIC="$(head -c 4 "$NSP")"
-          if [ "$MAGIC" != "PFS0" ]; then
-            echo "::error::The DropDrive Batman link did not return an NSP/PFS0 file."
-            echo "Response size: $NSP_BYTES bytes"
-            echo "Response file type:"
-            file "$NSP" || true
-            echo "The share may be returning an HTML download page or access challenge."
-            exit 1
-          fi
-          if [ "$NSP_BYTES" -lt 1000000000 ]; then
-            echo "::error::Batman download is unexpectedly small ($NSP_BYTES bytes); refusing to build from an incomplete file."
-            exit 1
-          fi
-          echo "Verified Batman NSP: $NSP_BYTES bytes (PFS0)."
-
-          echo "Downloading prod.keys share (contents will not be printed)..."
-          curl --fail --location --show-error \
-            --connect-timeout 60 --max-time 600 \
-            --retry 5 --retry-all-errors --retry-delay 5 \
-            --output "$KEYS" "$KEYS_URL"
           test -s "$KEYS"
+          NSP_BYTES="$(stat -f%z "$NSP")"
+          if [ "$(head -c 4 "$NSP")" != "PFS0" ]; then
+            echo "::error::Batman download is not an NSP/PFS0 container."
+            file "$NSP" || true
+            exit 1
+          fi
           if head -c 32 "$KEYS" | grep -qiE '<!doctype|<html|access denied'; then
-            echo "::error::The prod.keys link returned an HTML page, not a key file."
+            echo "::error::prod.keys download returned HTML, not key data."
             exit 1
           fi
           chmod 600 "$KEYS"
-          echo "prod.keys downloaded; file contents were not displayed."
-          echo "Available disk space after download:"
+          echo "Verified Batman NSP: $NSP_BYTES bytes (PFS0)."
+          echo "prod.keys downloaded; contents were not printed."
           df -h "$RUNNER_TEMP"
 
       - name: Build unsigned iPhone IPA (base game only, v0)
