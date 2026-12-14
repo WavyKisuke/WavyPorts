@@ -129,33 +129,30 @@ jobs:
           async def download_one(context, page, item, destination, diagnostics):
               print(f"\n=== DropDrive file: {item['label']} ===", flush=True)
 
-              # Match the exact UUID in the rendered onclick handler. The previous
-          # filename/ancestor-text matcher failed because the button parent
-          # contains only the generic "Download" label.
-          buttons = page.locator('button[onclick*="openFolderFile"]')
-          await buttons.first.wait_for(state="visible", timeout=30000)
-          button = None
-          for index in range(await buttons.count()):
-              candidate = buttons.nth(index)
-              onclick = await candidate.get_attribute("onclick") or ""
-              if item["id"] in onclick and "openFolderFile" in onclick:
-                  button = candidate
-                  break
+              # Match the exact UUID in the rendered onclick handler.
+              buttons = page.locator('button[onclick*="openFolderFile"]')
+              await buttons.first.wait_for(state="visible", timeout=30000)
+              button = None
+              for index in range(await buttons.count()):
+                  candidate = buttons.nth(index)
+                  onclick = await candidate.get_attribute("onclick") or ""
+                  if item["id"] in onclick and "openFolderFile" in onclick:
+                      button = candidate
+                      break
 
-          if button is None:
-              visible_buttons = await buttons.evaluate_all(
-                  """els => els.map(el => ({
-                      onclick: el.getAttribute('onclick'),
-                      text: (el.innerText || el.textContent || '').trim()
-                  }))"""
-              )
-              raise RuntimeError(
-                  f"Could not find the DropDrive Download button for {item['label']} "
-                  f"(expected UUID {item['id']}). Buttons: {visible_buttons}"
-              )
+              if button is None:
+                  visible_buttons = await buttons.evaluate_all(
+                      """els => els.map(el => ({
+                          onclick: el.getAttribute('onclick'),
+                          text: (el.innerText || el.textContent || '').trim()
+                      }))"""
+                  )
+                  raise RuntimeError(
+                      f"Could not find DropDrive Download button for {item['label']} "
+                      f"(expected UUID {item['id']}). Buttons: {visible_buttons}"
+                  )
 
-          await button.click(timeout=20000, no_wait_after=True)
-
+              await button.click(timeout=20000, no_wait_after=True)
               download_button = page.locator("#downloadBtn")
               await download_button.wait_for(state="visible", timeout=20000)
               await page.wait_for_function(
