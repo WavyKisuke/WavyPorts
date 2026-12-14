@@ -135,22 +135,55 @@ jobs:
                       await file_entry.click()
                       await page.wait_for_timeout(1000)
 
-                      # The normal UI flow runs DropDrive's verification/proof-of-work
-                      # before enabling the actual download action.
-                      download_button = page.get_by_role(
-                          "button", name=re.compile(r"download", re.I)
-                      ).last
-                      if await download_button.count() == 0:
-                          download_button = page.get_by_text(
-                              re.compile(r"download", re.I)
-                          ).last
-                      if await download_button.count() == 0:
-                          body = (await page.locator("body").inner_text())[:5000]
+                      # Only target visible controls. The previous broad text locator
+                      # selected the hidden "Bulk downloads" navigation item.
+                      controls = page.locator(
+                          "button:visible, a:visible, [role='button']:visible"
+                      )
+                      control_count = await controls.count()
+                      visible_controls = []
+                      download_button = None
+                      for index in range(control_count):
+                          candidate = controls.nth(index)
+                          label_text = " ".join((await candidate.inner_text()).split())
+                          visible_controls.append(label_text[:160])
+                          if (
+                              re.search(r"download", label_text, re.I)
+                              and not re.search(r"bulk", label_text, re.I)
+                          ):
+                              download_button = candidate
+                              break
+
+                      if download_button is None:
+                          # Some DropDrive versions render the modal action as a
+                          # visible div/span instead of a semantic button.
+                          text_candidates = page.locator("text=/download/i:visible")
+                          for index in range(await text_candidates.count()):
+                              candidate = text_candidates.nth(index)
+                              label_text = " ".join((await candidate.inner_text()).split())
+                              if (
+                                  re.search(r"download", label_text, re.I)
+                                  and not re.search(r"bulk", label_text, re.I)
+                              ):
+                                  download_button = candidate
+                                  break
+
+                      if download_button is None:
+                          body = (await page.locator("body").inner_text())[:7000]
+                          await page.screenshot(
+                              path=str(Path(os.environ.get("RUNNER_TEMP", "/tmp")) / "dropdrive-after-file-click.png"),
+                              full_page=True,
+                          )
                           raise RuntimeError(
-                              f"No Download control appeared for {label}; page text={body!r}"
+                              f"No visible per-file Download action appeared for {label}; "
+                              f"visible controls={visible_controls!r}; page text={body!r}"
                           )
 
-                      print("[DropDrive UI] Download control found; activating normal site flow.", flush=True)
+                      print(
+                          f"[DropDrive UI] Clicking visible per-file control: "
+                          f"{' '.join((await download_button.inner_text()).split())[:160]!r}",
+                          flush=True,
+                      )
                       async with page.expect_download(timeout=90 * 60 * 1000) as download_info:
                           await download_button.click()
                       download = await download_info.value
