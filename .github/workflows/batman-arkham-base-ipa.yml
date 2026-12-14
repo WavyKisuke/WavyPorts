@@ -7,12 +7,6 @@ on:
         description: "Temporary signed direct-download URL for the Batman base NSP"
         required: true
         type: string
-  push:
-    branches:
-      - batman-base-dropdrive-ipa
-      - hinokami2-base-no-update
-    paths:
-      - .github/workflows/batman-arkham-base-ipa.yml
 
 permissions:
   contents: read
@@ -88,10 +82,10 @@ jobs:
         timeout-minutes: 240
         env:
           PROD_KEYS_SECRET: ${{ secrets.PROD_KEYS }}
+          NSP_URL: ${{ inputs.nsp_url }}
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/batman-input" "$RUNNER_TEMP/output"
-          NSP_URL="${{ inputs.nsp_url }}"
           NSP="$RUNNER_TEMP/batman-input/Batman-Arkham-Asylum-base-v0.nsp"
           KEYS="$RUNNER_TEMP/batman-input/prod.keys"
 
@@ -99,6 +93,15 @@ jobs:
             echo "::error::GitHub Actions secret PROD_KEYS is missing or empty."
             exit 1
           fi
+
+          if [ -z "${NSP_URL:-}" ]; then
+            echo "::error::Missing nsp_url. Start this workflow with Run workflow and paste the current signed Batman R2 download URL."
+            exit 1
+          fi
+          case "$NSP_URL" in
+            https://*) ;;
+            *) echo "::error::nsp_url must be an HTTPS URL."; exit 1 ;;
+          esac
 
           echo "[Batman] Downloading base NSP from supplied signed R2 URL..."
           curl --fail --location --show-error --retry 3 --retry-delay 5 --connect-timeout 30 --max-time 14400 "$NSP_URL" --output "$NSP"
