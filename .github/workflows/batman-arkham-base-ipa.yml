@@ -144,52 +144,57 @@ jobs:
               )
 
               revealed = asyncio.Queue()
+              observed = []
 
               async def inspect_response(response):
                   try:
                       url = response.url
-                      headers = await response.all_headers()
-                      location = headers.get("location", "")
-                      if location.startswith(("http://", "https://")):
-                          await revealed.put(location)
-                      content_type = headers.get("content-type", "").lower()
+                      if "dropdrive.rip" in url or "dropdrive" in url.lower():
+                          print(
+                              f"[DropDrive response] {response.request.method} "
+                              f"{url[:500]} -> HTTP {response.status}",
+                              flush=True,
+                          )
+                      content_type = (await response.all_headers()).get("content-type", "").lower()
                       if "json" in content_type:
                           payload = await response.json()
+                          observed.append((url, response.status, payload))
+                          print(
+                              f"[DropDrive JSON] endpoint={url[:350]} "
+                              f"status={response.status} keys="
+                              f"{list(payload)[:30] if isinstance(payload, dict) else type(payload).__name__}",
+                              flush=True,
+                          )
                           for candidate in extract_urls(payload):
-                              await revealed.put(candidate)
-                          if any(x in url.lower() for x in ("captcha", "verification")):
-                              print(
-                                  f"DropDrive verification endpoint responded "
-                                  f"with HTTP {response.status}; human verification "
-                                  "may be required.",
-                                  flush=True,
-                              )
-                  except Exception:
-                      pass
+                              if "dropdrive" in candidate.lower():
+                                  await revealed.put(candidate)
+                  except Exception as exc:
+                      print(f"[response inspection warning] {type(exc).__name__}: {exc}", flush=True)
 
               page.on("response", inspect_response)
               try:
-                  print("Clicking Download and waiting for the site response/link (180 seconds).", flush=True)
+                  print("Clicking the file's Download button and waiting for DropDrive's generated link.", flush=True)
                   await download_button.click(timeout=20000, no_wait_after=True)
+
                   deadline = asyncio.get_running_loop().time() + 180
                   link_url = None
-
                   while asyncio.get_running_loop().time() < deadline and not link_url:
+                      # Only accept a real anchor created by the page. Ignore unrelated
+                      # ad/analytics responses and arbitrary URL fields from third parties.
                       dom_url = await page.evaluate(
                           """() => {
-                              const nodes = [...document.querySelectorAll(
-                                'a[href], [data-download-url], [data-url]'
-                              )];
+                              const nodes = [...document.querySelectorAll('a[href]')];
                               for (const node of nodes) {
-                                const raw = node.href ||
-                                  node.getAttribute('data-download-url') ||
-                                  node.getAttribute('data-url') || '';
-                                if (!/^https?:\\/\\//i.test(raw)) continue;
+                                const raw = node.href || '';
                                 const parsed = new URL(raw, location.href);
-                                const text = (node.innerText || node.textContent || '').toLowerCase();
-                                if (/download|file|token/i.test(
-                                  parsed.pathname + parsed.search + text
-                                )) return parsed.href;
+                                const label = (node.innerText || node.textContent || '').trim().toLowerCase();
+                                if (parsed.protocol === 'https:' &&
+                                    (parsed.hostname === 'dropdrive.rip' ||
+                                     parsed.hostname.endsWith('.dropdrive.rip')) &&
+                                    (/download|file|token/i.test(parsed.pathname + parsed.search) ||
+                                     label.includes('download'))) {
+                                  return parsed.href;
+                                }
                               }
                               return null;
                           }"""
@@ -200,37 +205,51 @@ jobs:
                       try:
                           candidate = await asyncio.wait_for(revealed.get(), timeout=1)
                           if candidate.startswith(("http://", "https://")):
-                              link_url = urljoin(page.url, candidate)
+                              print(f"[DropDrive JSON link candidate] {candidate[:500]}", flush=True)
                       except asyncio.TimeoutError:
                           pass
 
                   if not link_url:
                       body = await page.locator("body").inner_text()
-                      html = await page.content()
-                      (diagnostics / f"{item['filename']}.after-download-click.html").write_text(html)
+                      (diagnostics / f"{item['filename']}.after-download-click.html").write_text(await page.content())
                       await page.screenshot(
                           path=str(diagnostics / f"{item['filename']}.after-download-click.png"),
                           full_page=True,
                       )
-                      if any(word in body.lower() for word in ("captcha", "verification", "verify you are human")):
+                      verification = any(word in body.lower() for word in ("captcha", "verification", "verify you are human"))
+                      if verification:
                           raise RuntimeError(
-                              "DropDrive is requiring CAPTCHA/download verification. "
-                              "The workflow cannot complete that human check automatically; "
-                              "complete the verification through DropDrive's supported process."
+                              "DropDrive requires its human verification step. "
+                              "The workflow must not bypass CAPTCHA; complete verification through DropDrive."
                           )
-                      raise TimeoutError(
-                          "DropDrive did not reveal a download link within 180 seconds. "
-                          f"Visible page text: {body[:1800]!r}"
+                      statuses = [f"{u[:180]} -> {status}" for u, status, _ in observed]
+                      raise RuntimeError(
+                          "DropDrive did not create a first-party download anchor within 180 seconds. "
+                          f"Observed API responses: {statuses[:12]}. "
+                          f"Page text: {body[:1200]!r}"
                       )
 
-                  print("A candidate download URL appeared; testing it as a browser download.", flush=True)
+                  print(f"DropDrive generated first-party link: {link_url[:500]}", flush=True)
+                  # Click the generated anchor in the existing browser context so the
+                  # site's cookies, referer, and browser download handling are retained.
                   async with page.expect_download(timeout=180000) as info:
-                      await page.goto(link_url, wait_until="commit", timeout=180000)
+                      clicked = await page.evaluate(
+                          """url => {
+                              const anchor = [...document.querySelectorAll('a[href]')]
+                                .find(node => node.href === url);
+                              if (!anchor) return false;
+                              anchor.click();
+                              return true;
+                          }""",
+                          link_url,
+                      )
+                      if not clicked:
+                          raise RuntimeError("Generated download anchor disappeared before it could be clicked.")
                   download = await info.value
                   await download.save_as(str(destination))
                   failure = await download.failure()
                   if failure:
-                      raise RuntimeError(f"Browser transfer failed: {failure}")
+                      raise RuntimeError(f"DropDrive browser transfer failed: {failure}")
 
                   size = destination.stat().st_size
                   print(f"Saved {item['label']}: {size} bytes", flush=True)
