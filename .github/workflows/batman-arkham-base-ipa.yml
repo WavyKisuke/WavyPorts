@@ -87,154 +87,87 @@ jobs:
           export FOLDER_URL="https://dropdrive.rip/f/KN5n3pmc"
 
           "$PYTHON_BIN" - <<'PY'
-          import json
-          import os
-          import time
-          from pathlib import Path
-          from urllib.request import Request, urlopen
-          from urllib.error import HTTPError, URLError
-
-          from playwright.async_api import async_playwright
           import asyncio
+          import os
+          import re
+          from pathlib import Path
+          from playwright.async_api import async_playwright
 
           FILES = [
-              {
-                  "label": "prod.keys",
-                  "id": "fc8307f0-b7a5-4b4a-90f6-91fbc31a1fa8",
-                  "filename": "prod.keys",
-                  "minimum": 100,
-              },
+              {"label": "prod.keys", "filename": "prod.keys", "minimum": 100},
               {
                   "label": "Batman Arkham Asylum base NSP",
-                  "id": "10af35bb-411f-4afe-bfec-a0e241e3e56e",
                   "filename": "Batman-Arkham-Asylum-base-v0.nsp",
                   "minimum": 1_000_000_000,
               },
           ]
 
-          def stream_download(url, destination, expected_size, label):
-              request = Request(
-                  url,
-                  headers={
-                      "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 Version/17.0 Safari/605.1.15",
-                      "Accept": "application/octet-stream,*/*",
-                  },
-              )
-              started = time.monotonic()
-              received = 0
-              next_report = 256 * 1024 * 1024
-              try:
-                  with urlopen(request, timeout=120) as response:
-                      status = response.status
-                      content_type = response.headers.get("Content-Type", "").lower()
-                      content_length = response.headers.get("Content-Length")
-                      print(
-                          f"[DropDrive transfer] {label}: HTTP {status}, "
-                          f"type={content_type or 'unknown'}, "
-                          f"declared_bytes={content_length or 'unknown'}",
-                          flush=True,
-                      )
-                      if status != 200:
-                          raise RuntimeError(f"{label}: file server returned HTTP {status}")
-                      if "text/html" in content_type:
-                          raise RuntimeError(f"{label}: file server returned HTML instead of file data")
-                      with open(destination, "wb") as output:
-                          while True:
-                              chunk = response.read(8 * 1024 * 1024)
-                              if not chunk:
-                                  break
-                              output.write(chunk)
-                              received += len(chunk)
-                              if received >= next_report:
-                                  elapsed = max(time.monotonic() - started, 0.1)
-                                  print(
-                                      f"[DropDrive transfer] {label}: "
-                                      f"{received / (1024**3):.2f} GiB received "
-                                      f"({received / elapsed / (1024**2):.1f} MiB/s)",
-                                      flush=True,
-                                  )
-                                  next_report += 256 * 1024 * 1024
-              except (HTTPError, URLError) as exc:
-                  raise RuntimeError(f"{label}: streamed transfer failed: {exc}") from exc
-
-              actual = Path(destination).stat().st_size
-              if actual < expected_size:
-                  raise RuntimeError(
-                      f"{label}: incomplete/undersized transfer ({actual} bytes; "
-                      f"minimum {expected_size})"
-                  )
-              if content_length and actual != int(content_length):
-                  raise RuntimeError(
-                      f"{label}: size mismatch ({actual} downloaded, "
-                      f"{content_length} declared)"
-                  )
-              print(
-                  f"[DropDrive transfer] {label}: completed {actual} bytes "
-                  f"in {time.monotonic() - started:.1f}s",
-                  flush=True,
-              )
-
           async def main():
               out = Path(os.environ["INPUT_DIR"])
               folder_url = os.environ["FOLDER_URL"]
-
               async with async_playwright() as p:
-                  request = await p.request.new_context(
-                      extra_http_headers={
-                          "Origin": "https://dropdrive.rip",
-                          "Referer": folder_url,
-                          "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 Version/17.0 Safari/605.1.15",
-                          "Accept": "application/json, text/plain, */*",
-                      }
-                  )
+                  browser = await p.webkit.launch(headless=True)
+                  context = await browser.new_context(accept_downloads=True)
+                  page = await context.new_page()
+                  page.set_default_timeout(30000)
+                  print(f"[DropDrive UI] Opening shared folder: {folder_url}", flush=True)
+                  response = await page.goto(folder_url, wait_until="domcontentloaded", timeout=120000)
+                  print(f"[DropDrive UI] folder HTTP {response.status if response else 'unknown'}", flush=True)
+                  await page.wait_for_load_state("networkidle", timeout=60000)
+                  await page.wait_for_timeout(2500)
+
                   for item in FILES:
-                      print(f"\n=== DropDrive API download: {item['label']} ===", flush=True)
-                      token_endpoint = f"https://dropdrive.rip/api/files/{item['id']}/token"
-                      response = await request.post(token_endpoint, timeout=60000)
-                      print(
-                          f"[DropDrive API] token request returned HTTP {response.status}",
-                          flush=True,
-                      )
-                      if not response.ok:
-                          body = (await response.text())[:500]
+                      label = item["label"]
+                      print(f"\n=== Browser download: {label} ===", flush=True)
+                      # Click the file's visible listing entry, regardless of whether
+                      # DropDrive renders it as a button, link, or clickable card.
+                      file_entry = page.get_by_text(label, exact=True).first
+                      if await file_entry.count() == 0:
+                          file_entry = page.get_by_text(re.compile(re.escape(label), re.I)).first
+                      if await file_entry.count() == 0:
+                          buttons = await page.locator("button").all_inner_texts()
+                          links = await page.locator("a").all_inner_texts()
                           raise RuntimeError(
-                              f"{item['label']}: DropDrive token API returned "
-                              f"HTTP {response.status}: {body!r}"
+                              f"DropDrive did not render {label}; "
+                              f"visible buttons={buttons[:30]!r}, links={links[:30]!r}, "
+                              f"body={((await page.locator('body').inner_text())[:5000])!r}"
                           )
-                      try:
-                          payload = await response.json()
-                      except Exception as exc:
-                          raise RuntimeError(
-                              f"{item['label']}: DropDrive token API did not return JSON"
-                          ) from exc
+                      await file_entry.click()
+                      await page.wait_for_timeout(1000)
 
-                      if not isinstance(payload, dict) or not payload.get("success"):
-                          safe_keys = list(payload) if isinstance(payload, dict) else []
+                      # The normal UI flow runs DropDrive's verification/proof-of-work
+                      # before enabling the actual download action.
+                      download_button = page.get_by_role(
+                          "button", name=re.compile(r"download", re.I)
+                      ).last
+                      if await download_button.count() == 0:
+                          download_button = page.get_by_text(
+                              re.compile(r"download", re.I)
+                          ).last
+                      if await download_button.count() == 0:
+                          body = (await page.locator("body").inner_text())[:5000]
                           raise RuntimeError(
-                              f"{item['label']}: token API did not report success; "
-                              f"response keys={safe_keys}"
+                              f"No Download control appeared for {label}; page text={body!r}"
                           )
-                      download_url = payload.get("downloadUrl")
-                      if not isinstance(download_url, str) or not download_url.startswith("https://"):
-                          raise RuntimeError(
-                              f"{item['label']}: token API omitted a valid HTTPS downloadUrl"
-                          )
-                      expected_size = int(payload.get("size") or item["minimum"])
-                      print(
-                          f"[DropDrive API] token accepted; expected size "
-                          f"{expected_size} bytes. Secret URL/token suppressed.",
-                          flush=True,
-                      )
+
+                      print("[DropDrive UI] Download control found; activating normal site flow.", flush=True)
+                      async with page.expect_download(timeout=90 * 60 * 1000) as download_info:
+                          await download_button.click()
+                      download = await download_info.value
                       destination = out / item["filename"]
-                      # The signed object URL is consumed directly with a streaming
-                      # reader; do not load multi-gigabyte NSP data into memory.
-                      stream_download(
-                          download_url, destination, max(item["minimum"], expected_size),
-                          item["label"],
+                      await download.save_as(str(destination))
+                      actual = destination.stat().st_size
+                      if actual < item["minimum"]:
+                          raise RuntimeError(
+                              f"{label}: downloaded file is too small ({actual} bytes)"
+                          )
+                      print(
+                          f"[DropDrive UI] {label}: downloaded {actual} bytes "
+                          f"to {destination.name}",
+                          flush=True,
                       )
-                      del download_url, payload
 
-                  await request.dispose()
+                  await browser.close()
 
           asyncio.run(main())
           PY
