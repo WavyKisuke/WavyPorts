@@ -100,12 +100,14 @@ jobs:
                   "label": "prod.keys",
                   "id": "fc8307f0-b7a5-4b4a-90f6-91fbc31a1fa8",
                   "filename": "prod.keys",
+                  "match": "prod.keys",
                   "minimum": 100,
               },
               {
                   "label": "Batman Arkham Asylum base NSP",
                   "id": "10af35bb-411f-4afe-bfec-a0e241e3e56e",
                   "filename": "Batman-Arkham-Asylum-base-v0.nsp",
+                  "match": "Batman Arkham Asylum",
                   "minimum": 1_000_000_000,
               },
           ]
