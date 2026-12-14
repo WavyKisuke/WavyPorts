@@ -202,9 +202,39 @@ jobs:
                       "or a generated first-party link.",
                       flush=True,
                   )
-                  # Safari's DropDrive flow opens the generated object-storage URL
-                  # in a new page. Listen for downloads on the original page and popups.
+                  # DropDrive may open an advertising tab on the first click while
+                  # keeping the file page open. Allow its own reminder countdown and
+                  # use the site's visible "Close and continue" control when offered.
+                  # Then retry the real Download button once if no transfer/API event
+                  # was produced by the first click.
+                  detail_url = page.url
                   await download_button.click(timeout=20000, no_wait_after=True)
+                  await page.wait_for_timeout(7000)
+
+                  reminder_close = page.locator("#downloadReminderClose")
+                  try:
+                      if await reminder_close.is_visible(timeout=1000):
+                          await page.wait_for_function(
+                              """() => {
+                                  const el = document.querySelector('#downloadReminderClose');
+                                  return !!el && !el.disabled;
+                              }""",
+                              timeout=15000,
+                          )
+                          await reminder_close.click(timeout=10000)
+                          await page.wait_for_timeout(1500)
+                  except Exception as exc:
+                      print(f"[DropDrive reminder] no actionable reminder: {type(exc).__name__}", flush=True)
+
+                  if (page.url == detail_url and download_events.empty()
+                          and revealed.empty() and not observed):
+                      print(
+                          "First click produced only the ad step; retrying the still-visible "
+                          "DropDrive Download button once.",
+                          flush=True,
+                      )
+                      await download_button.click(timeout=20000, no_wait_after=True)
+                      await page.wait_for_timeout(1500)
 
                   deadline = asyncio.get_running_loop().time() + 180
                   link_url = None
