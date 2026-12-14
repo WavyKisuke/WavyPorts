@@ -81,7 +81,7 @@ jobs:
 
       - name: Download Batman NSP and prod.keys through their individual DropDrive pages
         shell: bash
-        timeout-minutes: 90
+        timeout-minutes: 20
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/batman-input" "$RUNNER_TEMP/output"
@@ -115,11 +115,12 @@ jobs:
                       print(f"[DropDrive] Opening individual {item['label']} page: {item['url']}", flush=True)
                       response = await page.goto(item["url"], wait_until="domcontentloaded", timeout=120000)
                       print(f"[DropDrive] page HTTP {response.status if response else 'unknown'}", flush=True)
-                      await page.wait_for_load_state("networkidle", timeout=60000)
-                      await page.wait_for_timeout(2000)
+                      try:
+                          await page.wait_for_load_state("networkidle", timeout=30000)
+                      except Exception:
+                          print("[DropDrive] Page kept network activity; continuing with rendered page.", flush=True)
+                      await page.wait_for_timeout(1500)
 
-                      # The /d/ URL is a share page, not necessarily the file bytes.
-                      # Activate the visible per-file download control in the normal browser flow.
                       controls = page.locator("button:visible, a:visible, [role='button']:visible")
                       candidates = []
                       for i in range(await controls.count()):
@@ -130,21 +131,64 @@ jobs:
                       if not candidates:
                           body = (await page.locator("body").inner_text())[:6000]
                           await page.screenshot(path=str(Path(os.environ["RUNNER_TEMP"]) / f"dropdrive-{item['name']}.png"), full_page=True)
-                          raise RuntimeError(f"No visible per-file Download control on {item['label']} share page. Body text: {body!r}")
+                          raise RuntimeError(f"No visible per-file Download control on {item['label']} page. Body: {body!r}")
+
+                      download_queue = asyncio.Queue()
+                      response_log = []
+                      def watch_download(p):
+                          p.on("download", lambda d: download_queue.put_nowait(d))
+                      watch_download(page)
+                      context.on("page", watch_download)
+                      page.on("response", lambda r: response_log.append(
+                          (r.status, r.url[:500], r.headers.get("content-type", ""),
+                           r.headers.get("content-disposition", ""), r.headers.get("location", "")))
+                          if re.search(r"download|file|token|server|api", r.url, re.I) else None)
 
                       button, label = candidates[-1]
-                      print(f"[DropDrive] Activating visible control {label[:160]!r}", flush=True)
-                      try:
-                          async with page.expect_download(timeout=90 * 60 * 1000) as info:
-                              await button.click()
-                          download = await info.value
-                          destination = out / item["name"]
-                          await download.save_as(str(destination))
-                      except Exception as exc:
-                          body = (await page.locator("body").inner_text())[:6000]
-                          await page.screenshot(path=str(Path(os.environ["RUNNER_TEMP"]) / f"dropdrive-failure-{item['name']}.png"), full_page=True)
-                          raise RuntimeError(f"DropDrive did not deliver a browser download for {item['label']}: {exc}. Page text: {body!r}") from exc
+                      print(f"[DropDrive] Clicking visible control {label[:160]!r}", flush=True)
+                      await button.click(timeout=30000, no_wait_after=True)
+                      print("[DropDrive] Click returned; watching browser tabs and download requests for 180 seconds.", flush=True)
 
+                      # Some DropDrive pages open a second tab or perform an API hand-off.
+                      # Listen at the browser-context level so a download from a popup is caught too.
+                      deadline = asyncio.get_running_loop().time() + 180
+                      download = None
+                      while asyncio.get_running_loop().time() < deadline:
+                          try:
+                              download = await asyncio.wait_for(download_queue.get(), timeout=5)
+                              break
+                          except asyncio.TimeoutError:
+                              pass
+                          pages = context.pages
+                          for popup in pages:
+                              if popup is page or popup.is_closed():
+                                  continue
+                              try:
+                                  print(f"[DropDrive] Popup/navigation URL: {popup.url[:500]}", flush=True)
+                                  # A popup may show a second confirmation/download control.
+                                  pop_controls = popup.locator("button:visible, a:visible, [role='button']:visible")
+                                  for i in range(await pop_controls.count()):
+                                      el = pop_controls.nth(i)
+                                      txt = " ".join((await el.inner_text()).split())
+                                      if re.search(r"download", txt, re.I) and not re.search(r"bulk", txt, re.I):
+                                          print(f"[DropDrive] Activating popup control {txt[:120]!r}", flush=True)
+                                          await el.click(timeout=10000, no_wait_after=True)
+                                          break
+                              except Exception as e:
+                                  print(f"[DropDrive] Popup inspection: {type(e).__name__}: {e}", flush=True)
+                          if response_log and len(response_log) <= 20:
+                              pass
+
+                      if download is None:
+                          body = (await page.locator("body").inner_text())[:6000]
+                          print("[DropDrive] Relevant network responses:", flush=True)
+                          for status, url, ctype, disposition, location in response_log[-40:]:
+                              print(f"[DropDrive] HTTP {status} type={ctype!r} disposition={disposition!r} location={location!r} url={url}", flush=True)
+                          await page.screenshot(path=str(Path(os.environ["RUNNER_TEMP"]) / f"dropdrive-failure-{item['name']}.png"), full_page=True)
+                          raise RuntimeError(f"No browser download event after clicking {item['label']} control. Page URL={page.url!r}; body={body!r}")
+
+                      destination = out / item["name"]
+                      await download.save_as(str(destination))
                       size = destination.stat().st_size
                       if size < item["minimum"]:
                           raise RuntimeError(f"{item['label']} download too small: {size} bytes")
