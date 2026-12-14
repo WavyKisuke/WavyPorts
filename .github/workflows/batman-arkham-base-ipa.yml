@@ -144,7 +144,31 @@ jobs:
               )
 
               revealed = asyncio.Queue()
+              download_events = asyncio.Queue()
+              watched_pages = set()
               observed = []
+
+              def watch_download_page(candidate_page):
+                  if candidate_page in watched_pages:
+                      return
+                  watched_pages.add(candidate_page)
+                  candidate_page.on(
+                      "download",
+                      lambda download: download_events.put_nowait(download),
+                  )
+                  candidate_page.on(
+                      "framenavigated",
+                      lambda frame: print(
+                          f"[DropDrive navigation] {frame.url[:500]}",
+                          flush=True,
+                      ) if frame == candidate_page.main_frame else None,
+                  )
+
+              # DropDrive opens its generated R2/Cloudflare object URL in a new
+              # browser page on Safari. Watch every page, not only the folder tab.
+              context.on("page", watch_download_page)
+              page.on("popup", watch_download_page)
+              watch_download_page(page)
 
               async def inspect_response(response):
                   try:
@@ -178,27 +202,25 @@ jobs:
                       "or a generated first-party link.",
                       flush=True,
                   )
-                  # DropDrive may start the transfer directly from its click handler.
-                  # Capture Playwright's download event instead of requiring an anchor.
-                  download_task = asyncio.create_task(
-                      page.wait_for_event("download", timeout=180000)
-                  )
+                  # Safari's DropDrive flow opens the generated object-storage URL
+                  # in a new page. Listen for downloads on the original page and popups.
                   await download_button.click(timeout=20000, no_wait_after=True)
 
                   deadline = asyncio.get_running_loop().time() + 180
                   link_url = None
                   direct_download = None
                   while asyncio.get_running_loop().time() < deadline and not link_url:
-                      if download_task.done():
-                          try:
-                              direct_download = download_task.result()
-                          except Exception as exc:
-                              print(
-                                  f"[direct download event not received] {type(exc).__name__}: {exc}",
-                                  flush=True,
-                              )
-                          if direct_download is not None:
-                              break
+                      try:
+                          direct_download = await asyncio.wait_for(
+                              download_events.get(), timeout=1
+                          )
+                          print(
+                              "[browser download event captured from page or popup]",
+                              flush=True,
+                          )
+                          break
+                      except asyncio.TimeoutError:
+                          pass
 
                       # Some DropDrive versions reveal a generated first-party link.
                       dom_url = await page.evaluate(
@@ -244,12 +266,6 @@ jobs:
                       except asyncio.TimeoutError:
                           pass
 
-                  if direct_download is None and download_task.done():
-                      try:
-                          direct_download = download_task.result()
-                      except Exception:
-                          direct_download = None
-
                   if direct_download is not None:
                       await direct_download.save_as(str(destination))
                       failure = await direct_download.failure()
@@ -267,9 +283,6 @@ jobs:
                           )
                       print(f"Validated minimum size for {item['label']}.", flush=True)
                       return
-                  if not download_task.done():
-                      download_task.cancel()
-                      await asyncio.gather(download_task, return_exceptions=True)
                   if not link_url:
                       body = await page.locator("body").inner_text()
                       (diagnostics / f"{item['filename']}.after-download-click.html").write_text(await page.content())
