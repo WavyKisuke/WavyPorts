@@ -5,6 +5,7 @@ on:
   push:
     branches:
       - batman-base-dropdrive-ipa
+      - hinokami2-base-no-update
     paths:
       - .github/workflows/batman-arkham-base-ipa.yml
 
