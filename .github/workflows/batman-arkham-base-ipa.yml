@@ -126,10 +126,41 @@ jobs:
 
           async def download_one(context, page, item, destination, diagnostics):
               print(f"\n=== DropDrive file: {item['label']} ===", flush=True)
-              button = page.locator(
-                  f'button[onclick*="{item["id"]}"][onclick*="openFolderFile"]'
-              )
-              await button.wait_for(state="visible", timeout=30000)
+
+              # Shared-folder buttons do not always expose the same file UUID
+              # that appears in the folder metadata. Resolve the button from
+              # the visible filename row instead of relying on that UUID.
+              buttons = page.locator('button[onclick*="openFolderFile"]')
+              await buttons.first.wait_for(state="visible", timeout=30000)
+              button = None
+              for index in range(await buttons.count()):
+                  candidate = buttons.nth(index)
+                  row_text = await candidate.evaluate(
+                      """el => {
+                          let node = el;
+                          for (let depth = 0; depth < 8 && node; depth++, node = node.parentElement) {
+                              const text = (node.innerText || node.textContent || '').trim();
+                              if (text && text.length < 2500 && /download/i.test(text)) return text;
+                          }
+                          return '';
+                      }"""
+                  )
+                  if item["match"].lower() in row_text.lower():
+                      button = candidate
+                      break
+
+              if button is None:
+                  visible_rows = await buttons.evaluate_all(
+                      """els => els.map(el => ({
+                          onclick: el.getAttribute('onclick'),
+                          text: (el.parentElement?.innerText || el.innerText || '').slice(0, 500)
+                      }))"""
+                  )
+                  raise RuntimeError(
+                      f"Could not match a DropDrive Download button to {item['label']}. "
+                      f"Visible button rows: {visible_rows}"
+                  )
+
               await button.click(timeout=20000, no_wait_after=True)
 
               download_button = page.locator("#downloadBtn")
