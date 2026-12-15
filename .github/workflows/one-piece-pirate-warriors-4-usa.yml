@@ -72,7 +72,7 @@ jobs:
           echo "PROD_KEYS_FILE=$RUNNER_TEMP/onepiece-input/prod.keys" >> "$GITHUB_ENV"
           echo "PROD_KEYS secret written (contents intentionally hidden)."
 
-      - name: Download USA base NSP from Google Drive
+      - name: Download USA base-game ZIP from Google Drive
         shell: bash
         timeout-minutes: 120
         env:
@@ -103,13 +103,13 @@ jobs:
               fileId=file_id, fields="id,name,size,mimeType",
               supportsAllDrives=True
           ).execute(num_retries=5)
-          name = meta.get("name", "ONE-PIECE-Pirate-Warriors-4-USA-base.nsp")
-          if not name.lower().endswith((".nsp", ".nsz")):
-              raise SystemExit(f"Drive file is not an NSP/NSZ: {name}")
+          name = meta.get("name", "ONE-PIECE-Pirate-Warriors-4-USA-base.zip")
+          if not name.lower().endswith(".zip"):
+              raise SystemExit(f"Drive file is not a ZIP archive: {name}")
           expected = int(meta.get("size") or 0)
           if expected <= 0:
               raise SystemExit("Google Drive did not report a valid file size.")
-          out = Path(os.environ["RUNNER_TEMP"]) / "onepiece-input" / "ONE-PIECE-Pirate-Warriors-4-USA-base" / name
+          out = Path(os.environ["RUNNER_TEMP"]) / "onepiece-input" / name
           out.parent.mkdir(parents=True, exist_ok=True)
           request = drive.files().get_media(fileId=file_id, supportsAllDrives=True)
           with out.open("wb") as handle:
@@ -124,9 +124,28 @@ jobs:
               raise SystemExit(f"Downloaded size mismatch: Drive={expected}, local={actual}")
           with out.open("rb") as handle:
               magic = handle.read(4)
-          if magic not in (b"PFS0", b"NSZ0"):
-              raise SystemExit(f"Unexpected NSP/NSZ header: {magic!r}")
-          print(f"Downloaded and verified base game only: {name} ({actual} bytes)")
+          if magic[:2] != b"PK":
+              raise SystemExit(f"Downloaded file is not a ZIP archive: {magic!r}")
+          import zipfile
+          extract_dir = Path(os.environ["RUNNER_TEMP"]) / "onepiece-input" / "extracted"
+          extract_dir.mkdir(parents=True, exist_ok=True)
+          with zipfile.ZipFile(out) as archive:
+              members = archive.infolist()
+              for member in members:
+                  target = (extract_dir / member.filename).resolve()
+                  if not target.is_relative_to(extract_dir.resolve()):
+                      raise SystemExit(f"Unsafe ZIP entry path: {member.filename}")
+              archive.extractall(extract_dir)
+          candidates = sorted(p for p in extract_dir.rglob("*") if p.is_file() and p.suffix.lower() in (".nsp", ".nsz"))
+          if len(candidates) != 1:
+              raise SystemExit(f"Expected exactly one base NSP/NSZ inside ZIP; found {len(candidates)}: {[p.name for p in candidates]}")
+          game = candidates[0]
+          with game.open("rb") as handle:
+              game_magic = handle.read(4)
+          if game_magic not in (b"PFS0", b"NSZ0"):
+              raise SystemExit(f"Extracted game has unexpected NSP/NSZ header: {game_magic!r}")
+          print(f"Downloaded ZIP and verified base game: {name} ({actual} bytes)")
+          print(f"Extracted game file: {game.name} ({game.stat().st_size} bytes)")
           print("No update or DLC was downloaded.")
           PY
 
@@ -137,7 +156,7 @@ jobs:
       - name: Build unsigned iPhone IPA (USA base v0)
         run: |
           set -euo pipefail
-          INPUT="$RUNNER_TEMP/onepiece-input/ONE-PIECE-Pirate-Warriors-4-USA-base"
+          INPUT="$RUNNER_TEMP/onepiece-input/extracted"
           mkdir -p "$RUNNER_TEMP/onepiece-output" "$RUNNER_TEMP/onepiece-build"
           NSP="$(find "$INPUT" -maxdepth 1 -type f \\( -iname '*.nsp' -o -iname '*.nsz' \\) -print -quit)"
           test -n "$NSP" && test -s "$NSP"
