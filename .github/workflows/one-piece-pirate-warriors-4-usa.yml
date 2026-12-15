@@ -1,0 +1,192 @@
+name: ONE PIECE Pirate Warriors 4 - USA Base IPA
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: one-piece-pirate-warriors-4-base
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build USA base-game iPhone IPA and RomFS IMG
+    runs-on: xcode-27
+    timeout-minutes: 360
+    env:
+      GAME_TITLE_ID: "01008FE00E2F6000"
+      GOOGLE_DRIVE_FILE_ID: "1bnZxLEr904Ldv4hVj7Qgc51trtbdVMDg"
+      PYTHONUNBUFFERED: "1"
+      DM_NO_BC_ASTC: "all"
+
+    steps:
+      - name: Check out no-BC source
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Reclaim runner disk space
+        run: |
+          set -euo pipefail
+          df -h /
+          sudo rm -rf \
+            "$HOME/Library/Developer/Xcode/DerivedData" \
+            "$HOME/Library/Developer/CoreSimulator/Caches" \
+            "$HOME/Library/Caches/org.swift.swiftpm" \
+            "$HOME/Library/Caches/Homebrew" \
+            "/Library/Developer/CoreSimulator/Caches"
+          xcrun simctl delete unavailable 2>/dev/null || true
+          brew cleanup -s 2>/dev/null || true
+          df -h /
+
+      - name: Check Xcode and install build dependencies
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          xcodebuild -showsdks
+          xcodebuild -downloadComponent MetalToolchain
+          brew install python@3.12 xcodegen zstd glslang
+          BASE_PY="$(brew --prefix python@3.12)/bin/python3.12"
+          "$BASE_PY" -m venv "$RUNNER_TEMP/onepiece-venv"
+          PY="$RUNNER_TEMP/onepiece-venv/bin/python"
+          "$PY" -m pip install --upgrade pip
+          "$PY" -m pip install lz4 "capstone>=5,<6" fonttools zbic "backports.zstd; python_version < '3.14'" google-api-python-client google-auth
+          echo "PYTHON_BIN=$PY" >> "$GITHUB_ENV"
+
+      - name: Write PROD_KEYS from GitHub Actions secret
+        shell: bash
+        env:
+          PROD_KEYS: ${{ secrets.PROD_KEYS }}
+        run: |
+          set -euo pipefail
+          if [ -z "${PROD_KEYS:-}" ]; then
+            echo "::error::Missing repository Actions secret PROD_KEYS"
+            exit 1
+          fi
+          mkdir -p "$RUNNER_TEMP/onepiece-input"
+          printf '%s' "$PROD_KEYS" > "$RUNNER_TEMP/onepiece-input/prod.keys"
+          chmod 600 "$RUNNER_TEMP/onepiece-input/prod.keys"
+          test -s "$RUNNER_TEMP/onepiece-input/prod.keys"
+          echo "PROD_KEYS_FILE=$RUNNER_TEMP/onepiece-input/prod.keys" >> "$GITHUB_ENV"
+          echo "PROD_KEYS secret written (contents intentionally hidden)."
+
+      - name: Download USA base NSP from Google Drive
+        shell: bash
+        timeout-minutes: 120
+        env:
+          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
+        run: |
+          set -euo pipefail
+          "$PYTHON_BIN" - <<'PY'
+          import json, os
+          from pathlib import Path
+          from google.oauth2 import service_account
+          from googleapiclient.discovery import build
+          from googleapiclient.http import MediaIoBaseDownload
+
+          raw = os.environ.get("GOOGLE_SERVICE_ACCOUNT_JSON", "").strip()
+          if not raw:
+              raise SystemExit("Missing Actions secret GOOGLE_SERVICE_ACCOUNT_JSON")
+          try:
+              info = json.loads(raw)
+          except json.JSONDecodeError as exc:
+              raise SystemExit(f"GOOGLE_SERVICE_ACCOUNT_JSON is invalid JSON: {exc}")
+
+          creds = service_account.Credentials.from_service_account_info(
+              info, scopes=["https://www.googleapis.com/auth/drive.readonly"]
+          )
+          drive = build("drive", "v3", credentials=creds, cache_discovery=False)
+          file_id = os.environ["GOOGLE_DRIVE_FILE_ID"]
+          meta = drive.files().get(
+              fileId=file_id, fields="id,name,size,mimeType",
+              supportsAllDrives=True
+          ).execute(num_retries=5)
+          name = meta.get("name", "ONE-PIECE-Pirate-Warriors-4-USA-base.nsp")
+          if not name.lower().endswith((".nsp", ".nsz")):
+              raise SystemExit(f"Drive file is not an NSP/NSZ: {name}")
+          expected = int(meta.get("size") or 0)
+          if expected <= 0:
+              raise SystemExit("Google Drive did not report a valid file size.")
+          out = Path(os.environ["RUNNER_TEMP"]) / "onepiece-input" / "ONE-PIECE-Pirate-Warriors-4-USA-base" / name
+          out.parent.mkdir(parents=True, exist_ok=True)
+          request = drive.files().get_media(fileId=file_id, supportsAllDrives=True)
+          with out.open("wb") as handle:
+              downloader = MediaIoBaseDownload(handle, request, chunksize=16 * 1024 * 1024)
+              done = False
+              while not done:
+                  status, done = downloader.next_chunk(num_retries=5)
+                  if status:
+                      print(f"Base NSP download: {int(status.progress() * 100)}%", flush=True)
+          actual = out.stat().st_size
+          if actual != expected:
+              raise SystemExit(f"Downloaded size mismatch: Drive={expected}, local={actual}")
+          with out.open("rb") as handle:
+              magic = handle.read(4)
+          if magic not in (b"PFS0", b"NSZ0"):
+              raise SystemExit(f"Unexpected NSP/NSZ header: {magic!r}")
+          print(f"Downloaded and verified base game only: {name} ({actual} bytes)")
+          print("No update or DLC was downloaded.")
+          PY
+
+      - name: Configure A14-compatible no-BC runtime
+        run: |
+          printf '%s\\n' 'DM_NO_BC_ASTC=all' > "$RUNNER_TEMP/onepiece-env.txt"
+
+      - name: Build unsigned iPhone IPA (USA base v0)
+        run: |
+          set -euo pipefail
+          INPUT="$RUNNER_TEMP/onepiece-input/ONE-PIECE-Pirate-Warriors-4-USA-base"
+          mkdir -p "$RUNNER_TEMP/onepiece-output" "$RUNNER_TEMP/onepiece-build"
+          NSP="$(find "$INPUT" -maxdepth 1 -type f \\( -iname '*.nsp' -o -iname '*.nsz' \\) -print -quit)"
+          test -n "$NSP" && test -s "$NSP"
+          "$PYTHON_BIN" scripts/build_ipa_from_nsp.py "$INPUT" \\
+            --keys "$PROD_KEYS_FILE" \\
+            --title-id "$GAME_TITLE_ID" \\
+            --package v0 \\
+            --platform ios \\
+            --gpu none \\
+            --allow-other-metal \\
+            --romfs separate \\
+            --keep-extracted \\
+            --work-dir "$RUNNER_TEMP/onepiece-build" \\
+            --env-file "$RUNNER_TEMP/onepiece-env.txt" \\
+            --out "$RUNNER_TEMP/onepiece-output/ONE-PIECE-Pirate-Warriors-4-USA-base-v0.ipa" \\
+            --progress lines
+
+      - name: Verify IPA and collect separate RomFS IMG
+        run: |
+          set -euo pipefail
+          IPA="$RUNNER_TEMP/onepiece-output/ONE-PIECE-Pirate-Warriors-4-USA-base-v0.ipa"
+          test -s "$IPA"
+          unzip -t "$IPA" | tail -3
+          shasum -a 256 "$IPA"
+          mkdir -p "$RUNNER_TEMP/onepiece-output/romfs"
+          IMAGE="$(find "$RUNNER_TEMP/onepiece-build" -type f -name 'RomFS.img' -size +0c -print -quit)"
+          if [ -z "$IMAGE" ]; then
+            echo "::error::Build completed without a separate RomFS.img; inspect the build logs."
+            find "$RUNNER_TEMP/onepiece-build" -maxdepth 5 -type f | head -100
+            exit 1
+          fi
+          cp "$IMAGE" "$RUNNER_TEMP/onepiece-output/romfs/ONE-PIECE-Pirate-Warriors-4-USA-RomFS.img"
+          ls -lh "$IPA" "$RUNNER_TEMP/onepiece-output/romfs/ONE-PIECE-Pirate-Warriors-4-USA-RomFS.img"
+          shasum -a 256 "$RUNNER_TEMP/onepiece-output/romfs/ONE-PIECE-Pirate-Warriors-4-USA-RomFS.img"
+
+      - name: Upload unsigned IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ONE-PIECE-Pirate-Warriors-4-USA-base-v0-IPA
+          path: ${{ runner.temp }}/onepiece-output/ONE-PIECE-Pirate-Warriors-4-USA-base-v0.ipa
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+      - name: Upload separate RomFS IMG artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ONE-PIECE-Pirate-Warriors-4-USA-RomFS-img-v0
+          path: ${{ runner.temp }}/onepiece-output/romfs/ONE-PIECE-Pirate-Warriors-4-USA-RomFS.img
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
