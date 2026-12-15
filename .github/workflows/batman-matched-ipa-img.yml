@@ -25,7 +25,6 @@ jobs:
       - name: Check out Batman source and game profile
         uses: actions/checkout@v4
         with:
-          ref: batman-img-only
           persist-credentials: false
 
       - name: Reclaim runner disk space
@@ -145,7 +144,7 @@ jobs:
       - name: Configure A14-compatible no-BC runtime
         run: |
           set -euo pipefail
-          printf '%s\\n' 'DM_NO_BC_ASTC=all' > "$RUNNER_TEMP/batman-env.txt"
+          printf '%s\n' 'DM_NO_BC_ASTC=all' > "$RUNNER_TEMP/batman-env.txt"
 
       - name: Build unsigned Batman IPA and separate RomFS from the same base v0 input
         shell: bash
@@ -174,13 +173,13 @@ jobs:
           test -s "$IPA"
           unzip -t "$IPA" | tail -3
 
-          mapfile -t IMAGES < <(find "$RUNNER_TEMP/batman-build" -type f -name 'RomFS.img' -size +0c -print)
-          if [ "${#IMAGES[@]}" -ne 1 ]; then
-            echo "::error::Expected exactly one RomFS.img from the same IPA build; found ${#IMAGES[@]}."
+          IMAGE_COUNT="$(find "$RUNNER_TEMP/batman-build" -type f -name 'RomFS.img' -size +0c -print | wc -l | tr -d ' ')"
+          if [ "$IMAGE_COUNT" -ne 1 ]; then
+            echo "::error::Expected exactly one RomFS.img from the same IPA build; found $IMAGE_COUNT."
             find "$RUNNER_TEMP/batman-build" -maxdepth 6 -type f -name 'RomFS.img' -print
             exit 1
           fi
-          IMG="${IMAGES[0]}"
+          IMG="$(find "$RUNNER_TEMP/batman-build" -type f -name 'RomFS.img' -size +0c -print -quit)"
           cp "$IMG" "$RUNNER_TEMP/batman-output/RomFS.img"
 
           IDENTITY="$("$PYTHON_BIN" -I dm/tools/romfs_image.py --identity "$RUNNER_TEMP/batman-output/RomFS.img")"
@@ -196,7 +195,7 @@ jobs:
           RomFS size: $SIZE bytes
           IPA SHA256: $IPA_SHA
           RomFS SHA256: $IMG_SHA
-          Source branch: batman-img-only
+          Source branch: $GITHUB_REF_NAME
           EOF
           cat "$RUNNER_TEMP/batman-output/MATCHED-BUILD.txt"
           ls -lh "$IPA" "$RUNNER_TEMP/batman-output/RomFS.img"
