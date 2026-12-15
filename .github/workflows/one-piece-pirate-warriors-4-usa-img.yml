@@ -1,0 +1,228 @@
+name: ONE PIECE Pirate Warriors 4 - USA RomFS IMG only
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: one-piece-pirate-warriors-4-romfs-img
+  cancel-in-progress: false
+
+jobs:
+  build-img:
+    name: Extract ONE PIECE USA base RomFS image only
+    runs-on: xcode-27
+    timeout-minutes: 240
+    env:
+      GAME_TITLE_ID: "01008FE00E2F6000"
+      GOOGLE_DRIVE_FILE_ID: "1bnZxLEr904Ldv4hVj7Qgc51trtbdVMDg"
+      PYTHONUNBUFFERED: "1"
+
+    steps:
+      - name: Check out no-BC source
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Reclaim runner disk space
+        shell: bash
+        run: |
+          set -euo pipefail
+          df -h /
+          sudo rm -rf \
+            "$HOME/Library/Developer/Xcode/DerivedData" \
+            "$HOME/Library/Developer/CoreSimulator/Caches" \
+            "$HOME/Library/Caches/org.swift.swiftpm" \
+            "$HOME/Library/Caches/Homebrew" \
+            "$HOME/Library/Caches/pip" \
+            "$HOME/Library/Caches/com.apple.dt.Xcode" \
+            "/Library/Developer/CoreSimulator/Caches"
+          xcrun simctl delete all 2>/dev/null || true
+          xcrun simctl delete unavailable 2>/dev/null || true
+          brew cleanup -s 2>/dev/null || true
+          df -h /
+
+      - name: Install only extraction dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          brew install python@3.12
+          brew install --cask dotnet-sdk
+          BASE_PY="$(brew --prefix python@3.12)/bin/python3.12"
+          "$BASE_PY" -m venv "$RUNNER_TEMP/onepiece-img-venv"
+          PY="$RUNNER_TEMP/onepiece-img-venv/bin/python"
+          "$PY" -m pip install --no-cache-dir --upgrade pip
+          "$PY" -m pip install --no-cache-dir google-api-python-client google-auth
+          echo "PYTHON_BIN=$PY" >> "$GITHUB_ENV"
+          dotnet --version
+          "$PY" --version
+          brew cleanup -s 2>/dev/null || true
+          rm -rf "$HOME/Library/Caches/Homebrew" "$HOME/Library/Caches/pip"
+          df -h "$RUNNER_TEMP"
+
+      - name: Write PROD_KEYS from GitHub Actions secret
+        shell: bash
+        env:
+          PROD_KEYS: ${{ secrets.PROD_KEYS }}
+        run: |
+          set -euo pipefail
+          if [ -z "${PROD_KEYS:-}" ]; then
+            echo "::error::Missing repository Actions secret PROD_KEYS"
+            exit 1
+          fi
+          mkdir -p "$RUNNER_TEMP/onepiece-input"
+          printf '%s' "$PROD_KEYS" > "$RUNNER_TEMP/onepiece-input/prod.keys"
+          chmod 600 "$RUNNER_TEMP/onepiece-input/prod.keys"
+          test -s "$RUNNER_TEMP/onepiece-input/prod.keys"
+          echo "PROD_KEYS_FILE=$RUNNER_TEMP/onepiece-input/prod.keys" >> "$GITHUB_ENV"
+          echo "PROD_KEYS secret written (contents intentionally hidden)."
+
+      - name: Download and extract USA base-game ZIP from Google Drive
+        shell: bash
+        timeout-minutes: 120
+        env:
+          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
+        run: |
+          set -euo pipefail
+          "$PYTHON_BIN" - <<'PY'
+          import json, os, zipfile
+          from pathlib import Path
+          from google.oauth2 import service_account
+          from googleapiclient.discovery import build
+          from googleapiclient.http import MediaIoBaseDownload
+
+          raw = os.environ.get("GOOGLE_SERVICE_ACCOUNT_JSON", "").strip()
+          if not raw:
+              raise SystemExit("Missing Actions secret GOOGLE_SERVICE_ACCOUNT_JSON")
+          try:
+              info = json.loads(raw)
+          except json.JSONDecodeError as exc:
+              raise SystemExit(f"GOOGLE_SERVICE_ACCOUNT_JSON is invalid JSON: {exc}")
+
+          creds = service_account.Credentials.from_service_account_info(
+              info, scopes=["https://www.googleapis.com/auth/drive.readonly"]
+          )
+          drive = build("drive", "v3", credentials=creds, cache_discovery=False)
+          file_id = os.environ["GOOGLE_DRIVE_FILE_ID"]
+          meta = drive.files().get(
+              fileId=file_id, fields="id,name,size,mimeType",
+              supportsAllDrives=True
+          ).execute(num_retries=5)
+          name = meta.get("name", "ONE-PIECE-Pirate-Warriors-4-USA-base.zip")
+          if not name.lower().endswith(".zip"):
+              raise SystemExit(f"Drive file is not a ZIP archive: {name}")
+          expected = int(meta.get("size") or 0)
+          if expected <= 0:
+              raise SystemExit("Google Drive did not report a valid file size.")
+
+          root = Path(os.environ["RUNNER_TEMP"]) / "onepiece-input"
+          extract_dir = root / "extracted"
+          extract_dir.mkdir(parents=True, exist_ok=True)
+          archive_path = root / name
+          request = drive.files().get_media(fileId=file_id, supportsAllDrives=True)
+          with archive_path.open("wb") as handle:
+              downloader = MediaIoBaseDownload(handle, request, chunksize=16 * 1024 * 1024)
+              done = False
+              while not done:
+                  status, done = downloader.next_chunk(num_retries=5)
+                  if status:
+                      print(f"Base ZIP download: {int(status.progress() * 100)}%", flush=True)
+          actual = archive_path.stat().st_size
+          if actual != expected:
+              raise SystemExit(f"Downloaded size mismatch: Drive={expected}, local={actual}")
+
+          with zipfile.ZipFile(archive_path) as archive:
+              for member in archive.infolist():
+                  target = (extract_dir / member.filename).resolve()
+                  if not target.is_relative_to(extract_dir.resolve()):
+                      raise SystemExit(f"Unsafe ZIP entry path: {member.filename}")
+              archive.extractall(extract_dir)
+
+          candidates = sorted(
+              p for p in extract_dir.rglob("*")
+              if p.is_file() and p.suffix.lower() in (".nsp", ".nsz")
+          )
+          if len(candidates) != 1:
+              raise SystemExit(
+                  f"Expected exactly one base NSP/NSZ inside ZIP; found {len(candidates)}: "
+                  f"{[p.name for p in candidates]}"
+              )
+          game = candidates[0]
+          with game.open("rb") as handle:
+              magic = handle.read(4)
+          if magic not in (b"PFS0", b"NSZ0"):
+              raise SystemExit(f"Unexpected base game header: {magic!r}")
+          print(f"Verified USA base game: {game.name} ({game.stat().st_size} bytes)")
+          archive_path.unlink()
+          print(f"Removed downloaded ZIP to reclaim {actual} bytes.")
+          print("No update, DLC, IPA build, or shader compilation is included.")
+          PY
+
+      - name: Build only the NSP extraction tool
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash dm/tools/native_tools.sh nx_extract
+          test -x dm/tools/nx_extract_bin/nx_extract
+          dm/tools/nx_extract_bin/nx_extract --source-sha
+
+      - name: Extract USA base game directly to RomFS.img
+        shell: bash
+        timeout-minutes: 180
+        run: |
+          set -euo pipefail
+          INPUT="$RUNNER_TEMP/onepiece-input/extracted"
+          GAME="$(find "$INPUT" -maxdepth 1 -type f \\( -iname '*.nsp' -o -iname '*.nsz' \\) -print -quit)"
+          if [ -z "$GAME" ] || [ ! -s "$GAME" ]; then
+            echo "::error::Verified USA base NSP/NSZ is missing."
+            exit 1
+          fi
+          mkdir -p "$RUNNER_TEMP/onepiece-romfs"
+          dm/tools/nx_extract_bin/nx_extract \
+            "$PROD_KEYS_FILE" \
+            "$GAME" \
+            - \
+            "$RUNNER_TEMP/onepiece-romfs" \
+            --app "$GAME_TITLE_ID" \
+            --romfs-image
+
+      - name: Verify RomFS image format and checksum
+        shell: bash
+        run: |
+          set -euo pipefail
+          IMG="$RUNNER_TEMP/onepiece-romfs/RomFS.img"
+          test -s "$IMG"
+          ACTUAL_SIZE="$(stat -f%z "$IMG")"
+          MAGIC="$(head -c 8 "$IMG" | od -An -tx1 | tr -d ' \\n')"
+          echo "Extracted RomFS image size: $ACTUAL_SIZE bytes"
+          echo "RomFS image size in GiB: $(awk -v n="$ACTUAL_SIZE" 'BEGIN {printf "%.2f", n/1073741824}')"
+          echo "RomFS image magic: $MAGIC"
+          shasum -a 256 "$IMG"
+          if [ "$ACTUAL_SIZE" -le 32 ]; then
+            echo "::error::RomFS image is too small to contain its header and index."
+            exit 1
+          fi
+          if [ "$MAGIC" != "444d524f4d465331" ]; then
+            echo "::error::RomFS image does not have the expected DMROMFS1 header."
+            exit 1
+          fi
+          echo "ONE PIECE USA base RomFS image verified."
+
+      - name: Upload ONE PIECE RomFS IMG artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ONE-PIECE-Pirate-Warriors-4-USA-base-RomFS-v0
+          path: ${{ runner.temp }}/onepiece-romfs/RomFS.img
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+      - name: Clean temporary extraction inputs
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf "$RUNNER_TEMP/onepiece-input" "$RUNNER_TEMP/onepiece-img-venv"
+          df -h "$RUNNER_TEMP"
