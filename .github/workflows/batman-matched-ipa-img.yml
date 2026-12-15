@@ -1,0 +1,214 @@
+name: Batman Arkham Asylum - Matched IPA + RomFS IMG (base v0)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: batman-matched-ipa-img
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build Batman base v0 IPA and its matching RomFS IMG
+    runs-on: xcode-27
+    timeout-minutes: 360
+    env:
+      GAME_TITLE_ID: "0100E870163CA000"
+      GOOGLE_DRIVE_FOLDER_ID: "1OIsyJyJjcEFnf3PniEzVaa79JaXdfKkS"
+      PYTHONUNBUFFERED: "1"
+      DM_NO_BC_ASTC: "all"
+
+    steps:
+      - name: Check out Batman source and game profile
+        uses: actions/checkout@v4
+        with:
+          ref: batman-img-only
+          persist-credentials: false
+
+      - name: Reclaim runner disk space
+        run: |
+          set -euo pipefail
+          df -h /
+          sudo rm -rf \
+            "$HOME/Library/Developer/Xcode/DerivedData" \
+            "$HOME/Library/Developer/CoreSimulator/Caches" \
+            "$HOME/Library/Caches/org.swift.swiftpm" \
+            "$HOME/Library/Caches/Homebrew" \
+            "/Library/Developer/CoreSimulator/Caches"
+          xcrun simctl delete unavailable 2>/dev/null || true
+          brew cleanup -s 2>/dev/null || true
+          df -h /
+
+      - name: Check Xcode and install build dependencies
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          xcodebuild -showsdks
+          xcodebuild -downloadComponent MetalToolchain
+          brew install python@3.12 xcodegen zstd glslang
+          BASE_PY="$(brew --prefix python@3.12)/bin/python3.12"
+          "$BASE_PY" -m venv "$RUNNER_TEMP/batman-venv"
+          PY="$RUNNER_TEMP/batman-venv/bin/python"
+          "$PY" -m pip install --upgrade pip
+          "$PY" -m pip install lz4 "capstone>=5,<6" fonttools zbic "backports.zstd; python_version < '3.14'" google-api-python-client google-auth
+          echo "PYTHON_BIN=$PY" >> "$GITHUB_ENV"
+
+      - name: Download Batman base NSP and prod.keys from Google Drive
+        shell: bash
+        timeout-minutes: 120
+        env:
+          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
+        run: |
+          set -euo pipefail
+          "$PYTHON_BIN" - <<'PY'
+          import json, os
+          from pathlib import Path
+          from google.oauth2 import service_account
+          from googleapiclient.discovery import build
+          from googleapiclient.http import MediaIoBaseDownload
+
+          raw = os.environ.get("GOOGLE_SERVICE_ACCOUNT_JSON", "").strip()
+          if not raw:
+              raise SystemExit("Missing Actions secret GOOGLE_SERVICE_ACCOUNT_JSON")
+          try:
+              info = json.loads(raw)
+          except json.JSONDecodeError as exc:
+              raise SystemExit(f"GOOGLE_SERVICE_ACCOUNT_JSON is invalid JSON: {exc}")
+
+          creds = service_account.Credentials.from_service_account_info(
+              info, scopes=["https://www.googleapis.com/auth/drive.readonly"]
+          )
+          drive = build("drive", "v3", credentials=creds, cache_discovery=False)
+          folder_id = os.environ["GOOGLE_DRIVE_FOLDER_ID"]
+          entries, token = [], None
+          while True:
+              page = drive.files().list(
+                  q=f"'{folder_id}' in parents and trashed = false",
+                  pageSize=1000, pageToken=token,
+                  fields="nextPageToken,files(id,name,size,mimeType)",
+                  supportsAllDrives=True, includeItemsFromAllDrives=True,
+              ).execute(num_retries=5)
+              entries.extend(page.get("files", []))
+              token = page.get("nextPageToken")
+              if not token:
+                  break
+
+          print("Batman Drive folder contents:")
+          for item in entries:
+              print(f" - {item.get('name')} ({item.get('size', 'unknown')} bytes)")
+          keys = [x for x in entries if x.get("name", "").lower() == "prod.keys"]
+          games = [x for x in entries if x.get("name", "").lower().endswith((".nsp", ".nsz"))]
+          if len(keys) != 1:
+              raise SystemExit(f"Expected exactly one prod.keys; found {len(keys)}")
+          if len(games) != 1:
+              raise SystemExit(f"Expected exactly one base NSP/NSZ; found {len(games)}")
+
+          out = Path(os.environ["RUNNER_TEMP"]) / "batman-input"
+          out.mkdir(parents=True, exist_ok=True)
+
+          def download(item, target, label):
+              request = drive.files().get_media(fileId=item["id"], supportsAllDrives=True)
+              with target.open("wb") as handle:
+                  downloader = MediaIoBaseDownload(handle, request, chunksize=16 * 1024 * 1024)
+                  done = False
+                  while not done:
+                      status, done = downloader.next_chunk(num_retries=5)
+                      if status:
+                          print(f"{label}: {int(status.progress() * 100)}%", flush=True)
+              actual = target.stat().st_size
+              expected = int(item.get("size") or 0)
+              if actual <= 0 or (expected and actual != expected):
+                  raise SystemExit(f"{label} size mismatch: Drive={expected}, downloaded={actual}")
+              print(f"Downloaded {label}: {actual} bytes", flush=True)
+
+          game_path = out / games[0]["name"]
+          keys_path = out / "prod.keys"
+          download(games[0], game_path, games[0]["name"])
+          download(keys[0], keys_path, "prod.keys")
+          with game_path.open("rb") as handle:
+              magic = handle.read(4)
+          if game_path.suffix.lower() == ".nsp" and magic != b"PFS0":
+              raise SystemExit(f"Batman NSP has unexpected header: {magic!r}")
+          if game_path.suffix.lower() == ".nsz" and magic != b"NSZ0":
+              raise SystemExit(f"Batman NSZ has unexpected header: {magic!r}")
+          with keys_path.open("rb") as handle:
+              sample = handle.read(128).lower()
+          if b"<html" in sample or b"access denied" in sample:
+              raise SystemExit("prod.keys download returned HTML, not a key file.")
+          keys_path.chmod(0o600)
+          print("Verified base game and prod.keys; key contents were not printed.")
+          PY
+
+      - name: Configure A14-compatible no-BC runtime
+        run: |
+          set -euo pipefail
+          printf '%s\\n' 'DM_NO_BC_ASTC=all' > "$RUNNER_TEMP/batman-env.txt"
+
+      - name: Build unsigned Batman IPA and separate RomFS from the same base v0 input
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/batman-output" "$RUNNER_TEMP/batman-build"
+          "$PYTHON_BIN" scripts/build_ipa_from_nsp.py "$RUNNER_TEMP/batman-input" \
+            --keys "$RUNNER_TEMP/batman-input/prod.keys" \
+            --title-id "$GAME_TITLE_ID" \
+            --package v0 \
+            --platform ios \
+            --gpu none \
+            --allow-other-metal \
+            --romfs separate \
+            --keep-extracted \
+            --work-dir "$RUNNER_TEMP/batman-build" \
+            --env-file "$RUNNER_TEMP/batman-env.txt" \
+            --out "$RUNNER_TEMP/batman-output/Batman-Arkham-Asylum-base-v0.ipa" \
+            --progress lines
+
+      - name: Verify matching build outputs and write identity manifest
+        shell: bash
+        run: |
+          set -euo pipefail
+          IPA="$RUNNER_TEMP/batman-output/Batman-Arkham-Asylum-base-v0.ipa"
+          test -s "$IPA"
+          unzip -t "$IPA" | tail -3
+
+          mapfile -t IMAGES < <(find "$RUNNER_TEMP/batman-build" -type f -name 'RomFS.img' -size +0c -print)
+          if [ "${#IMAGES[@]}" -ne 1 ]; then
+            echo "::error::Expected exactly one RomFS.img from the same IPA build; found ${#IMAGES[@]}."
+            find "$RUNNER_TEMP/batman-build" -maxdepth 6 -type f -name 'RomFS.img' -print
+            exit 1
+          fi
+          IMG="${IMAGES[0]}"
+          cp "$IMG" "$RUNNER_TEMP/batman-output/RomFS.img"
+
+          IDENTITY="$("$PYTHON_BIN" -I dm/tools/romfs_image.py --identity "$RUNNER_TEMP/batman-output/RomFS.img")"
+          SIZE="$(stat -f%z "$RUNNER_TEMP/batman-output/RomFS.img")"
+          IPA_SHA="$(shasum -a 256 "$IPA" | awk '{print $1}')"
+          IMG_SHA="$(shasum -a 256 "$RUNNER_TEMP/batman-output/RomFS.img" | awk '{print $1}')"
+          cat > "$RUNNER_TEMP/batman-output/MATCHED-BUILD.txt" <<EOF
+          Game: Batman: Arkham Asylum
+          Title ID: $GAME_TITLE_ID
+          Package: v0 (1.0.0 base game)
+          Build mode: IPA and separate RomFS generated in the same build invocation
+          RomFS identity: $IDENTITY
+          RomFS size: $SIZE bytes
+          IPA SHA256: $IPA_SHA
+          RomFS SHA256: $IMG_SHA
+          Source branch: batman-img-only
+          EOF
+          cat "$RUNNER_TEMP/batman-output/MATCHED-BUILD.txt"
+          ls -lh "$IPA" "$RUNNER_TEMP/batman-output/RomFS.img"
+
+      - name: Upload matched Batman IPA and RomFS IMG together
+        uses: actions/upload-artifact@v4
+        with:
+          name: Batman-Arkham-Asylum-base-v0-MATCHED-IPA-and-RomFS
+          path: |
+            ${{ runner.temp }}/batman-output/Batman-Arkham-Asylum-base-v0.ipa
+            ${{ runner.temp }}/batman-output/RomFS.img
+            ${{ runner.temp }}/batman-output/MATCHED-BUILD.txt
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
