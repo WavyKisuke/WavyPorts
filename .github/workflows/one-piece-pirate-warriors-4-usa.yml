@@ -59,6 +59,21 @@ jobs:
           "$PY" -m pip install --no-cache-dir lz4 "capstone>=5,<6" fonttools zbic "backports.zstd; python_version < '3.14'" google-api-python-client google-auth
           echo "PYTHON_BIN=$PY" >> "$GITHUB_ENV"
 
+      - name: Verify iOS device SDK and Metal compiler
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "Selected Xcode: $(xcode-select -p)"
+          IOS_SDK_PATH="$(xcrun --sdk iphoneos --show-sdk-path)"
+          IOS_SDK_VERSION="$(xcrun --sdk iphoneos --show-sdk-version)"
+          test -d "$IOS_SDK_PATH"
+          echo "iPhoneOS SDK version: $IOS_SDK_VERSION"
+          echo "iPhoneOS SDK path: $IOS_SDK_PATH"
+          echo "iPhoneOS Metal compiler:"
+          xcrun -sdk iphoneos metal --version
+          echo "iPhoneOS Metal library linker:"
+          xcrun -sdk iphoneos metallib --version
+
       - name: Write PROD_KEYS from GitHub Actions secret
         shell: bash
         env:
