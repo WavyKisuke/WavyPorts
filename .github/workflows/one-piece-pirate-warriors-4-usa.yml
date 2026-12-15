@@ -193,6 +193,8 @@ jobs:
           du -sh "$RUNNER_TEMP"/* 2>/dev/null | sort -h | tail -20 || true
 
       - name: Build unsigned iPhone IPA (USA base v0)
+        id: build_ipa
+        continue-on-error: true
         shell: bash
         run: |
           set -euo pipefail
@@ -224,6 +226,8 @@ jobs:
             --progress lines
 
       - name: Verify IPA
+        id: verify_ipa
+        if: always()
         shell: bash
         run: |
           set -euo pipefail
@@ -234,6 +238,7 @@ jobs:
           ls -lh "$IPA"
 
       - name: Upload unsigned IPA artifact
+        if: always() && steps.verify_ipa.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
           name: ONE-PIECE-Pirate-Warriors-4-USA-base-v0-IPA
@@ -241,6 +246,13 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 7
+
+      - name: Report build failure after preserving any valid IPA
+        if: always() && (steps.build_ipa.outcome != 'success' || steps.verify_ipa.outcome != 'success')
+        shell: bash
+        run: |
+          echo "::error::The IPA build or verification failed. Any valid IPA produced was uploaded before this failure was reported."
+          exit 1
 
       - name: Clean temporary build files after IPA upload
         if: always()
