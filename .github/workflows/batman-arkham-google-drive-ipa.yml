@@ -196,6 +196,31 @@ jobs:
           shasum -a 256 "$IPA"
           ls -lh "$IPA"
 
+      - name: Verify and stage Batman RomFS image
+        if: success()
+        run: |
+          set -euo pipefail
+          IMAGE="$RUNNER_TEMP/batman-build/0100E870163CA000_build/extract/v0/RomFS.img"
+          if [ ! -s "$IMAGE" ]; then
+            echo "::error::Expected extracted game image was not produced: $IMAGE"
+            echo "Available extraction files:"
+            find "$RUNNER_TEMP/batman-build" -maxdepth 6 -type f -name 'RomFS.img' -print || true
+            exit 1
+          fi
+          echo "Verified Batman base-game RomFS image:"
+          ls -lh "$IMAGE"
+          shasum -a 256 "$IMAGE"
+
+      - name: Upload Batman RomFS image artifact
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Batman-Arkham-Asylum-RomFS-v0
+          path: ${{ runner.temp }}/batman-build/0100E870163CA000_build/extract/v0/RomFS.img
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
       - name: Upload Batman base-only IPA artifact
         if: success()
         uses: actions/upload-artifact@v4
