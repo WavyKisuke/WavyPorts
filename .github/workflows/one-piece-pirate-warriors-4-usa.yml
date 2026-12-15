@@ -132,27 +132,27 @@ jobs:
 
       - name: Configure A14-compatible no-BC runtime
         run: |
-          printf '%s\\n' 'DM_NO_BC_ASTC=all' > "$RUNNER_TEMP/onepiece-env.txt"
+          printf '%s\n' 'DM_NO_BC_ASTC=all' > "$RUNNER_TEMP/onepiece-env.txt"
 
       - name: Build unsigned iPhone IPA (USA base v0)
         run: |
           set -euo pipefail
           INPUT="$RUNNER_TEMP/onepiece-input/ONE-PIECE-Pirate-Warriors-4-USA-base"
           mkdir -p "$RUNNER_TEMP/onepiece-output" "$RUNNER_TEMP/onepiece-build"
-          NSP="$(find "$INPUT" -maxdepth 1 -type f \\( -iname '*.nsp' -o -iname '*.nsz' \\) -print -quit)"
+          NSP="$(find "$INPUT" -maxdepth 1 -type f \( -iname '*.nsp' -o -iname '*.nsz' \) -print -quit)"
           test -n "$NSP" && test -s "$NSP"
-          "$PYTHON_BIN" scripts/build_ipa_from_nsp.py "$INPUT" \\
-            --keys "$PROD_KEYS_FILE" \\
-            --title-id "$GAME_TITLE_ID" \\
-            --package v0 \\
-            --platform ios \\
-            --gpu none \\
-            --allow-other-metal \\
-            --romfs separate \\
-            --keep-extracted \\
-            --work-dir "$RUNNER_TEMP/onepiece-build" \\
-            --env-file "$RUNNER_TEMP/onepiece-env.txt" \\
-            --out "$RUNNER_TEMP/onepiece-output/ONE-PIECE-Pirate-Warriors-4-USA-base-v0.ipa" \\
+          "$PYTHON_BIN" scripts/build_ipa_from_nsp.py "$INPUT" \
+            --keys "$PROD_KEYS_FILE" \
+            --title-id "$GAME_TITLE_ID" \
+            --package v0 \
+            --platform ios \
+            --gpu none \
+            --allow-other-metal \
+            --romfs separate \
+            --keep-extracted \
+            --work-dir "$RUNNER_TEMP/onepiece-build" \
+            --env-file "$RUNNER_TEMP/onepiece-env.txt" \
+            --out "$RUNNER_TEMP/onepiece-output/ONE-PIECE-Pirate-Warriors-4-USA-base-v0.ipa" \
             --progress lines
 
       - name: Verify IPA and collect separate RomFS IMG
