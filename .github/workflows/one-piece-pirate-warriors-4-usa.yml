@@ -190,24 +190,18 @@ jobs:
             --out "$RUNNER_TEMP/onepiece-output/ONE-PIECE-Pirate-Warriors-4-USA-base-v0.ipa" \
             --progress lines
 
-      - name: Verify IPA and collect separate RomFS IMG
+      - name: Verify IPA
+        shell: bash
         run: |
           set -euo pipefail
           IPA="$RUNNER_TEMP/onepiece-output/ONE-PIECE-Pirate-Warriors-4-USA-base-v0.ipa"
           test -s "$IPA"
           unzip -t "$IPA" | tail -3
           shasum -a 256 "$IPA"
-          mkdir -p "$RUNNER_TEMP/onepiece-output/romfs"
-          IMAGE="$(find "$RUNNER_TEMP/onepiece-build" -type f -name 'RomFS.img' -size +0c -print -quit)"
-          if [ -z "$IMAGE" ]; then
-            echo "::error::Build completed without a separate RomFS.img; inspect the build logs."
-            find "$RUNNER_TEMP/onepiece-build" -maxdepth 5 -type f | head -100
-            exit 1
-          fi
-          cp "$IMAGE" "$RUNNER_TEMP/onepiece-output/romfs/ONE-PIECE-Pirate-Warriors-4-USA-RomFS.img"
-          ls -lh "$IPA" "$RUNNER_TEMP/onepiece-output/romfs/ONE-PIECE-Pirate-Warriors-4-USA-RomFS.img"
-          shasum -a 256 "$RUNNER_TEMP/onepiece-output/romfs/ONE-PIECE-Pirate-Warriors-4-USA-RomFS.img"
+          ls -lh "$IPA"
 
+      # Upload the verified IPA before optional RomFS collection. A RomFS problem
+      # must never prevent the already-built IPA from being retained.
       - name: Upload unsigned IPA artifact
         uses: actions/upload-artifact@v4
         with:
@@ -217,11 +211,33 @@ jobs:
           compression-level: 0
           retention-days: 7
 
+      - name: Locate and verify separate RomFS IMG without copying it
+        shell: bash
+        run: |
+          set -euo pipefail
+          IMAGE="$(find "$RUNNER_TEMP/onepiece-build" -type f -name 'RomFS.img' -size +0c -print -quit)"
+          if [ -z "$IMAGE" ]; then
+            echo "::error::Build completed without a separate RomFS.img; inspect the build logs."
+            find "$RUNNER_TEMP/onepiece-build" -maxdepth 5 -type f | head -100
+            exit 1
+          fi
+
+          echo "ROMFS_IMAGE_PATH=$IMAGE" >> "$GITHUB_ENV"
+          ls -lh "$IMAGE"
+          shasum -a 256 "$IMAGE"
+
+          # The IPA is already packaged and uploaded. Remove only disposable
+          # build inputs/intermediates; retain the original RomFS.img in place.
+          rm -rf "$RUNNER_TEMP/onepiece-input" "$RUNNER_TEMP/onepiece-venv"
+          find "$RUNNER_TEMP/onepiece-build" -type f ! -path "$IMAGE" -delete
+          find "$RUNNER_TEMP/onepiece-build" -depth -type d -empty -delete
+          df -h "$RUNNER_TEMP"
+
       - name: Upload separate RomFS IMG artifact
         uses: actions/upload-artifact@v4
         with:
           name: ONE-PIECE-Pirate-Warriors-4-USA-RomFS-img-v0
-          path: ${{ runner.temp }}/onepiece-output/romfs/ONE-PIECE-Pirate-Warriors-4-USA-RomFS.img
+          path: ${{ env.ROMFS_IMAGE_PATH }}
           if-no-files-found: error
           compression-level: 0
           retention-days: 7
