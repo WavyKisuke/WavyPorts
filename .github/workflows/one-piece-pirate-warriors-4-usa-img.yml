@@ -208,6 +208,14 @@ jobs:
             echo "::error::RomFS image does not have the expected DMROMFS1 header."
             exit 1
           fi
+
+          # Validate the complete image index with the same repository reader used by the iPhone runtime.
+          "$PYTHON_BIN" -I dm/tools/romfs.py "$IMG" ""
+          echo "RomFS image identity (the identity checked by the iPhone app):"
+          "$PYTHON_BIN" -I dm/tools/romfs_image.py --identity "$IMG"
+          echo "nx_extract source fingerprint:"
+          dm/tools/nx_extract_bin/nx_extract --source-sha
+          echo "This is the same extraction invocation used by build_ipa_from_nsp.py for --romfs bundle: base NSP, no update, same --app title ID."
           echo "ONE PIECE USA base RomFS image verified."
 
       - name: Upload ONE PIECE RomFS IMG artifact
