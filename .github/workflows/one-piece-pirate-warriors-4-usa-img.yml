@@ -174,7 +174,7 @@ jobs:
         run: |
           set -euo pipefail
           INPUT="$RUNNER_TEMP/onepiece-input/extracted"
-          GAME="$(find "$INPUT" -maxdepth 1 -type f \\( -iname '*.nsp' -o -iname '*.nsz' \\) -print -quit)"
+          GAME="$(find "$INPUT" -maxdepth 1 -type f \( -iname '*.nsp' -o -iname '*.nsz' \) -print -quit)"
           if [ -z "$GAME" ] || [ ! -s "$GAME" ]; then
             echo "::error::Verified USA base NSP/NSZ is missing."
             exit 1
@@ -195,7 +195,7 @@ jobs:
           IMG="$RUNNER_TEMP/onepiece-romfs/RomFS.img"
           test -s "$IMG"
           ACTUAL_SIZE="$(stat -f%z "$IMG")"
-          MAGIC="$(head -c 8 "$IMG" | od -An -tx1 | tr -d ' \\n')"
+          MAGIC="$(head -c 8 "$IMG" | od -An -tx1 | tr -d ' \n')"
           echo "Extracted RomFS image size: $ACTUAL_SIZE bytes"
           echo "RomFS image size in GiB: $(awk -v n="$ACTUAL_SIZE" 'BEGIN {printf "%.2f", n/1073741824}')"
           echo "RomFS image magic: $MAGIC"
