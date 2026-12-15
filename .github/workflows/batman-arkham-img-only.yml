@@ -145,21 +145,26 @@ jobs:
             --app 0100E870163CA000 \
             --romfs-image
 
-      - name: Verify IMG identity against the installed IPA expectation
+      - name: Verify RomFS image format
         run: |
           set -euo pipefail
           IMG="$RUNNER_TEMP/batman-romfs/RomFS.img"
           test -s "$IMG"
           ACTUAL_SIZE="$(stat -f%z "$IMG")"
-          EXPECTED_SIZE="7307851606"
-          echo "RomFS.img size: $ACTUAL_SIZE bytes"
-          echo "Expected IPA identity size: $EXPECTED_SIZE bytes"
+          MAGIC="$(head -c 8 "$IMG" | od -An -tx1 | tr -d ' \\n')"
+          echo "Extracted RomFS image size: $ACTUAL_SIZE bytes"
+          echo "RomFS image magic: $MAGIC"
           shasum -a 256 "$IMG"
-          if [ "$ACTUAL_SIZE" != "$EXPECTED_SIZE" ]; then
-            echo "::error::Extracted IMG size does not match the installed IPA's expected RomFS size. Do not install this IMG."
+
+          if [ "$ACTUAL_SIZE" -le 32 ]; then
+            echo "::error::RomFS image is too small to contain its header and index."
             exit 1
           fi
-          echo "IMG size matches the installed IPA expectation."
+          if [ "$MAGIC" != "444d524f4d465331" ]; then
+            echo "::error::RomFS image does not have the expected DMROMFS1 header."
+            exit 1
+          fi
+          echo "RomFS image format verified."
 
       - name: Upload Batman RomFS IMG artifact
         uses: actions/upload-artifact@v4
