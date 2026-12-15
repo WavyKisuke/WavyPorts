@@ -6,7 +6,7 @@ on:
     branches:
       - batman-google-drive-ipa
     paths:
-      - .github/workflows/batman-arkham-base-ipa.yml
+      - .github/workflows/batman-arkham-google-drive-ipa.yml
 
 permissions:
   contents: read
