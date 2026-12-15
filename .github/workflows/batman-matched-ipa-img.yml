@@ -2,6 +2,9 @@ name: Batman Arkham Asylum - Matched IPA + RomFS IMG (base v0)
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - batman-matched-ipa-img
 
 permissions:
   contents: read
