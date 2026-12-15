@@ -146,6 +146,9 @@ jobs:
               raise SystemExit(f"Extracted game has unexpected NSP/NSZ header: {game_magic!r}")
           print(f"Downloaded ZIP and verified base game: {name} ({actual} bytes)")
           print(f"Extracted game file: {game.name} ({game.stat().st_size} bytes)")
+          # The extracted NSP/NSZ is now verified; remove the ZIP to reclaim runner disk space.
+          out.unlink()
+          print(f"Removed downloaded ZIP archive to free space: {name}")
           print("No update or DLC was downloaded.")
           PY
 
