@@ -36,7 +36,11 @@ jobs:
             "$HOME/Library/Developer/CoreSimulator/Caches" \
             "$HOME/Library/Caches/org.swift.swiftpm" \
             "$HOME/Library/Caches/Homebrew" \
+            "$HOME/Library/Caches/pip" \
+            "$HOME/Library/Caches/com.apple.dt.Xcode" \
             "/Library/Developer/CoreSimulator/Caches"
+          # This job targets a physical iPhone build; simulator device data is not used.
+          xcrun simctl delete all 2>/dev/null || true
           xcrun simctl delete unavailable 2>/dev/null || true
           brew cleanup -s 2>/dev/null || true
           df -h /
@@ -51,8 +55,8 @@ jobs:
           BASE_PY="$(brew --prefix python@3.12)/bin/python3.12"
           "$BASE_PY" -m venv "$RUNNER_TEMP/onepiece-venv"
           PY="$RUNNER_TEMP/onepiece-venv/bin/python"
-          "$PY" -m pip install --upgrade pip
-          "$PY" -m pip install lz4 "capstone>=5,<6" fonttools zbic "backports.zstd; python_version < '3.14'" google-api-python-client google-auth
+          "$PY" -m pip install --no-cache-dir --upgrade pip
+          "$PY" -m pip install --no-cache-dir lz4 "capstone>=5,<6" fonttools zbic "backports.zstd; python_version < '3.14'" google-api-python-client google-auth
           echo "PYTHON_BIN=$PY" >> "$GITHUB_ENV"
 
       - name: Write PROD_KEYS from GitHub Actions secret
@@ -176,7 +180,7 @@ jobs:
             exit 1
           fi
 
-          "$PYTHON_BIN" scripts/build_ipa_from_nsp.py "$INPUT" \
+          DM_DELETE_BASE_PACKAGE_BEFORE_IPA=1 "$PYTHON_BIN" scripts/build_ipa_from_nsp.py "$INPUT" \
             --keys "$PROD_KEYS_FILE" \
             --title-id "$GAME_TITLE_ID" \
             --package v0 \
