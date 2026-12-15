@@ -57,6 +57,12 @@ jobs:
           PY="$RUNNER_TEMP/onepiece-venv/bin/python"
           "$PY" -m pip install --no-cache-dir --upgrade pip
           "$PY" -m pip install --no-cache-dir lz4 "capstone>=5,<6" fonttools zbic "backports.zstd; python_version < '3.14'" google-api-python-client google-auth
+
+          # Remove package-manager download caches after dependencies are installed.
+          # Do not remove Xcode, the Metal toolchain, SDKs, or installed Homebrew packages.
+          brew cleanup -s 2>/dev/null || true
+          rm -rf "$HOME/Library/Caches/Homebrew" "$HOME/Library/Caches/pip"
+          df -h "$RUNNER_TEMP"
           echo "PYTHON_BIN=$PY" >> "$GITHUB_ENV"
 
       - name: Verify iOS device SDK and Metal compiler
@@ -177,6 +183,15 @@ jobs:
           set -euo pipefail
           printf '%s\n' 'DM_NO_BC_ASTC=all' > "$RUNNER_TEMP/onepiece-env.txt"
 
+      - name: Check free space before extraction and shader build
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "Disk space before game extraction / shader compilation:"
+          df -h "$RUNNER_TEMP"
+          echo "Largest current runner-temp directories:"
+          du -sh "$RUNNER_TEMP"/* 2>/dev/null | sort -h | tail -20 || true
+
       - name: Build unsigned iPhone IPA (USA base v0)
         shell: bash
         run: |
@@ -250,7 +265,9 @@ jobs:
           rm -rf "$RUNNER_TEMP/onepiece-input" "$RUNNER_TEMP/onepiece-venv"
           find "$RUNNER_TEMP/onepiece-build" -type f ! -path "$IMAGE" -delete
           find "$RUNNER_TEMP/onepiece-build" -depth -type d -empty -delete
+          echo "After removing disposable inputs, Python environment, shader intermediates and build logs:"
           df -h "$RUNNER_TEMP"
+          du -sh "$RUNNER_TEMP"/* 2>/dev/null | sort -h | tail -20 || true
 
       - name: Upload separate RomFS IMG artifact
         uses: actions/upload-artifact@v4
