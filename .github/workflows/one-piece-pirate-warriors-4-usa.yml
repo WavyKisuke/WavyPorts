@@ -153,28 +153,41 @@ jobs:
           PY
 
       - name: Configure A14-compatible no-BC runtime
+        shell: bash
         run: |
-          printf '%s\\n' 'DM_NO_BC_ASTC=all' > "$RUNNER_TEMP/onepiece-env.txt"
+          set -euo pipefail
+          printf '%s\n' 'DM_NO_BC_ASTC=all' > "$RUNNER_TEMP/onepiece-env.txt"
 
       - name: Build unsigned iPhone IPA (USA base v0)
+        shell: bash
         run: |
           set -euo pipefail
           INPUT="$RUNNER_TEMP/onepiece-input/extracted"
           mkdir -p "$RUNNER_TEMP/onepiece-output" "$RUNNER_TEMP/onepiece-build"
-          NSP="$(find "$INPUT" -maxdepth 1 -type f \\( -iname '*.nsp' -o -iname '*.nsz' \\) -print -quit)"
-          test -n "$NSP" && test -s "$NSP"
-          "$PYTHON_BIN" scripts/build_ipa_from_nsp.py "$INPUT" \\
-            --keys "$PROD_KEYS_FILE" \\
-            --title-id "$GAME_TITLE_ID" \\
-            --package v0 \\
-            --platform ios \\
-            --gpu none \\
-            --allow-other-metal \\
-            --romfs separate \\
-            --keep-extracted \\
-            --work-dir "$RUNNER_TEMP/onepiece-build" \\
-            --env-file "$RUNNER_TEMP/onepiece-env.txt" \\
-            --out "$RUNNER_TEMP/onepiece-output/ONE-PIECE-Pirate-Warriors-4-USA-base-v0.ipa" \\
+
+          # Prefer NSP; accept NSZ if the Drive ZIP contains a compressed base game.
+          NSP="$(find "$INPUT" -maxdepth 1 -type f -iname '*.nsp' -print -quit)"
+          if [ -z "$NSP" ]; then
+            NSP="$(find "$INPUT" -maxdepth 1 -type f -iname '*.nsz' -print -quit)"
+          fi
+          if [ -z "$NSP" ] || [ ! -s "$NSP" ]; then
+            echo "::error::No non-empty base NSP/NSZ found in $INPUT"
+            find "$INPUT" -maxdepth 2 -type f -print
+            exit 1
+          fi
+
+          "$PYTHON_BIN" scripts/build_ipa_from_nsp.py "$INPUT" \
+            --keys "$PROD_KEYS_FILE" \
+            --title-id "$GAME_TITLE_ID" \
+            --package v0 \
+            --platform ios \
+            --gpu none \
+            --allow-other-metal \
+            --romfs separate \
+            --keep-extracted \
+            --work-dir "$RUNNER_TEMP/onepiece-build" \
+            --env-file "$RUNNER_TEMP/onepiece-env.txt" \
+            --out "$RUNNER_TEMP/onepiece-output/ONE-PIECE-Pirate-Warriors-4-USA-base-v0.ipa" \
             --progress lines
 
       - name: Verify IPA and collect separate RomFS IMG
