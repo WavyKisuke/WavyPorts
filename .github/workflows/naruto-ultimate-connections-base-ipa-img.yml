@@ -1,0 +1,207 @@
+name: Naruto Ultimate Ninja Storm Connections - Base IPA + RomFS IMG
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: naruto-ultimate-connections-base-ipa-img
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: xcode-27
+    timeout-minutes: 360
+    env:
+      GAME_TITLE_ID: "01005A20190A6000"
+      GOOGLE_DRIVE_FOLDER_ID: "1MW2bFVdxf0IGrzWESEWr5JzW-M_KUCY4"
+      PYTHONUNBUFFERED: "1"
+      DM_NO_BC_ASTC: "all"
+      DMSH_TARGETS: "ios"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Reclaim runner disk space
+        run: |
+          set -euo pipefail
+          df -h /
+          sudo rm -rf "$HOME/Library/Developer/Xcode/DerivedData" "$HOME/Library/Developer/Xcode/Archives" "$HOME/Library/Developer/Xcode/iOS DeviceSupport" "$HOME/Library/Developer/Xcode/DocumentationCache" "$HOME/Library/Developer/CoreSimulator/Devices" "$HOME/Library/Developer/CoreSimulator/Caches" "$HOME/Library/Caches/org.swift.swiftpm" "$HOME/Library/Caches/Homebrew" "$HOME/Library/Caches/pip" "/Library/Developer/CoreSimulator/Profiles/Runtimes" "/Library/Developer/CoreSimulator/Caches"
+          xcrun simctl delete unavailable 2>/dev/null || true
+          brew cleanup -s 2>/dev/null || true
+          df -h /
+      - name: Check Xcode and iOS Metal
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          xcodebuild -showsdks
+          xcrun --sdk iphoneos --show-sdk-version
+          xcrun -sdk iphoneos metal --version
+          xcrun -sdk iphoneos metallib --version
+          xcodebuild -downloadComponent MetalToolchain
+      - name: Install dependencies
+        run: |
+          set -euo pipefail
+          brew install python@3.12 xcodegen zstd glslang
+          BASE_PY="$(brew --prefix python@3.12)/bin/python3.12"
+          "$BASE_PY" -m venv "$RUNNER_TEMP/naruto-venv"
+          PY="$RUNNER_TEMP/naruto-venv/bin/python"
+          "$PY" -m pip install --no-cache-dir --upgrade pip
+          "$PY" -m pip install --no-cache-dir google-api-python-client google-auth lz4 "capstone>=5,<6" fonttools nsz zbic "backports.zstd; python_version < '3.14'"
+          "$PY" -m pip cache purge || true
+          brew cleanup -s 2>/dev/null || true
+          rm -rf "$HOME/Library/Caches/Homebrew" "$HOME/Library/Caches/pip"
+          echo "PYTHON_BIN=$PY" >> "$GITHUB_ENV"
+          df -h "$RUNNER_TEMP"
+      - name: Write PROD_KEYS from Actions secret
+        env:
+          PROD_KEYS: \${{ secrets.PROD_KEYS }}
+        run: |
+          set -euo pipefail
+          test -n "$PROD_KEYS" || { echo "::error::Missing PROD_KEYS secret"; exit 1; }
+          mkdir -p "$RUNNER_TEMP/naruto-input"
+          printf '%s' "$PROD_KEYS" > "$RUNNER_TEMP/naruto-input/prod.keys"
+          chmod 600 "$RUNNER_TEMP/naruto-input/prod.keys"
+          echo "PROD_KEYS_FILE=$RUNNER_TEMP/naruto-input/prod.keys" >> "$GITHUB_ENV"
+      - name: Download and merge base-game parts
+        timeout-minutes: 120
+        env:
+          GOOGLE_SERVICE_ACCOUNT_JSON: \${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
+        run: |
+          set -euo pipefail
+          "$PYTHON_BIN" - <<'PY'
+          import json, os, re, shutil
+          from pathlib import Path
+          from google.oauth2 import service_account
+          from googleapiclient.discovery import build
+          from googleapiclient.http import MediaIoBaseDownload
+          raw = os.environ.get("GOOGLE_SERVICE_ACCOUNT_JSON", "").strip()
+          if not raw:
+              raise SystemExit("Missing GOOGLE_SERVICE_ACCOUNT_JSON Actions secret")
+          creds = service_account.Credentials.from_service_account_info(json.loads(raw), scopes=["https://www.googleapis.com/auth/drive.readonly"])
+          drive = build("drive", "v3", credentials=creds, cache_discovery=False)
+          folder = os.environ["GOOGLE_DRIVE_FOLDER_ID"]
+          items, token = [], None
+          while True:
+              page = drive.files().list(q=f"'{folder}' in parents and trashed = false", pageSize=1000, pageToken=token, fields="nextPageToken,files(id,name,size,mimeType)", supportsAllDrives=True, includeItemsFromAllDrives=True).execute(num_retries=5)
+              items.extend(page.get("files", []))
+              token = page.get("nextPageToken")
+              if not token: break
+          single, groups = [], {}
+          for item in items:
+              name = item.get("name", "")
+              low = name.lower()
+              if any(w in low for w in ("update", "dlc", "patch")): continue
+              if "naruto" in low and low.endswith((".nsp", ".nsz")):
+                  single.append(item)
+                  continue
+              m = re.fullmatch(r"(.+?)[._ -]part[._ -]?(\\d+)", name, re.I)
+              if m and "naruto" in m.group(1).lower():
+                  groups.setdefault(m.group(1), {})[int(m.group(2))] = item
+          if len(single) == 1 and not groups:
+              chosen, mode = single, "single"
+          elif not single and len(groups) == 1:
+              group = next(iter(groups.values()))
+              nums = sorted(group)
+              if nums != list(range(1, len(nums) + 1)):
+                  raise SystemExit(f"Missing Naruto base part(s); found part numbers {nums}")
+              chosen, mode = [group[n] for n in nums], "parts"
+          else:
+              raise SystemExit("Could not identify exactly one Naruto base NSP/NSZ or one consecutive Naruto.part001... part group. Candidates: " + json.dumps({"packages":[x["name"] for x in single],"part_groups":{k:sorted(v) for k,v in groups.items()}}))
+          sizes = [int(x.get("size") or 0) for x in chosen]
+          if any(x <= 0 for x in sizes): raise SystemExit("Drive did not report valid sizes for all base files.")
+          total = sum(sizes)
+          root = Path(os.environ["RUNNER_TEMP"]) / "naruto-input"
+          root.mkdir(parents=True, exist_ok=True)
+          free = shutil.disk_usage(root).free
+          required = max(int(total * 2.5) + 20 * 1024**3, 30 * 1024**3)
+          print(f"Base package: {total/1024**3:.2f} GiB; free: {free/1024**3:.2f} GiB; conservative required: {required/1024**3:.2f} GiB")
+          if free < required: raise SystemExit("Not enough disk headroom for the base package, extracted RomFS IMG, shaders, IPA and safety reserve.")
+          suffix = Path(chosen[0]["name"]).suffix.lower() if mode == "single" else ".nsp"
+          target = root / ("Naruto-base-v0" + suffix)
+          with target.open("wb") as out:
+              for index, item in enumerate(chosen):
+                  start = out.tell()
+                  request = drive.files().get_media(fileId=item["id"], supportsAllDrives=True)
+                  dl = MediaIoBaseDownload(out, request, chunksize=16*1024*1024)
+                  done = False
+                  while not done:
+                      status, done = dl.next_chunk(num_retries=5)
+                      if status: print(f"{item['name']}: {int(status.progress()*100)}%", flush=True)
+                  got = out.tell() - start
+                  if got != sizes[index]: raise SystemExit(f"Size mismatch for {item['name']}: {got} != {sizes[index]}")
+          with target.open("rb") as f: magic = f.read(4)
+          expected_magic = b"NSZ0" if suffix == ".nsz" else b"PFS0"
+          if magic != expected_magic: raise SystemExit(f"Unexpected base package header: {magic!r}")
+          print(f"Verified base game file: {target.name}, {target.stat().st_size} bytes")
+          print("Update and DLC were excluded.")
+          PY
+      - name: Write A14 no-BC runtime settings
+        run: |
+          printf '%s\\n' 'DM_NO_BC_ASTC=all' > "$RUNNER_TEMP/naruto-env.txt"
+      - name: Build iPhone IPA with RomFS kept separate
+        id: build
+        continue-on-error: true
+        env:
+          DM_DELETE_BASE_PACKAGE_BEFORE_IPA: "1"
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/naruto-build" "$RUNNER_TEMP/naruto-output"
+          "$PYTHON_BIN" scripts/build_ipa_from_nsp.py "$RUNNER_TEMP/naruto-input" \
+            --keys "$RUNNER_TEMP/naruto-input/prod.keys" \
+            --title-id "$GAME_TITLE_ID" --package v0 --platform ios \
+            --build-root "$RUNNER_TEMP/naruto-build" --gpu none --allow-other-metal \
+            --romfs separate --keep-extracted --env-file "$RUNNER_TEMP/naruto-env.txt" \
+            --out "$RUNNER_TEMP/naruto-output/Naruto-Ultimate-Ninja-Storm-Connections-base-v0.ipa" \
+            --progress lines
+      - name: Verify and collect RomFS IMG
+        id: img
+        if: always()
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/naruto-output"
+          IMG="$(find "$RUNNER_TEMP/naruto-build" -type f -path "*/extract/v0/RomFS.img" -print -quit)"
+          if [ -z "$IMG" ] || [ ! -s "$IMG" ]; then echo "::warning::RomFS.img not found"; exit 0; fi
+          "$PYTHON_BIN" -I dm/tools/romfs.py "$IMG" ""
+          "$PYTHON_BIN" -I dm/tools/romfs_image.py --identity "$IMG"
+          shasum -a 256 "$IMG"
+          mv "$IMG" "$RUNNER_TEMP/naruto-output/RomFS.img"
+          df -h "$RUNNER_TEMP"
+      - name: Verify IPA
+        id: ipa
+        if: always()
+        run: |
+          set -euo pipefail
+          IPA="$RUNNER_TEMP/naruto-output/Naruto-Ultimate-Ninja-Storm-Connections-base-v0.ipa"
+          if [ ! -s "$IPA" ]; then echo "::warning::IPA not found"; exit 0; fi
+          unzip -t "$IPA" | tail -3
+          shasum -a 256 "$IPA"
+          ls -lh "$IPA" "$RUNNER_TEMP/naruto-output/RomFS.img" 2>/dev/null || true
+          df -h "$RUNNER_TEMP"
+      - name: Upload base IPA
+        if: always() && steps.ipa.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: Naruto-Ultimate-Ninja-Storm-Connections-base-v0-IPA
+          path: \${{ runner.temp }}/naruto-output/Naruto-Ultimate-Ninja-Storm-Connections-base-v0.ipa
+          if-no-files-found: warn
+          compression-level: 0
+          retention-days: 7
+      - name: Upload matching RomFS IMG
+        if: always() && steps.img.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: Naruto-Ultimate-Ninja-Storm-Connections-base-v0-RomFS-IMG
+          path: \${{ runner.temp }}/naruto-output/RomFS.img
+          if-no-files-found: warn
+          compression-level: 0
+          retention-days: 7
+      - name: Report incomplete outputs after uploads
+        if: always() && (steps.build.outcome != 'success' || steps.ipa.outcome != 'success' || steps.img.outcome != 'success')
+        run: |
+          echo "::error::Naruto base IPA/IMG build or verification was incomplete; any valid outputs were uploaded."
+          exit 1
+      - name: Clean temporary inputs
+        if: always()
+        run: |
+          rm -rf "$RUNNER_TEMP/naruto-input" "$RUNNER_TEMP/naruto-venv" "$RUNNER_TEMP/naruto-build"
+          df -h "$RUNNER_TEMP"
