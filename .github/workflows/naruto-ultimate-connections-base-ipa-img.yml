@@ -38,6 +38,13 @@ jobs:
           xcrun -sdk iphoneos metal --version
           xcrun -sdk iphoneos metallib --version
           xcodebuild -downloadComponent MetalToolchain
+      - name: Compile-check A14 BC texture fallback
+        run: |
+          set -euo pipefail
+          clang -std=gnu11 -fsyntax-only \\
+            dm/gfx/tex/nvn_bcdec.c \\
+            dm/gfx/tex/nvn_bc2astc.c \\
+            dm/gfx/tex/nvn_bc7astc.c
       - name: Install dependencies
         run: |
           set -euo pipefail
