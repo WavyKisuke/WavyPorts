@@ -12,3 +12,8 @@ uint32_t nvn_bc2astc_block(int kind, const uint8_t *bc, uint8_t *astc);
 int nvn_bc2astc(uint32_t nvn_fmt, const uint8_t *src, size_t pitch, uint32_t w, uint32_t h, uint8_t *dst, size_t dpitch);
 // The block that ASTC textures are filled with where BC textures are zero-filled: a constant (0,0,0,0) block (an all-zero ASTC block is invalid)
 void nvn_astc_zero_block(uint8_t out[16]);
+
+// BC7 → ASTC 4x4 LDR on GPUs without BC; opt out with DM_NO_BC_BC7=rgba8.
+int nvn_bc7_astc_on(void);
+void nvn_bc7astc_block(const uint8_t *bc7, uint8_t *astc);
+void nvn_bc7astc(const uint8_t *src, size_t pitch, uint32_t w, uint32_t h, uint8_t *dst, size_t dpitch);
