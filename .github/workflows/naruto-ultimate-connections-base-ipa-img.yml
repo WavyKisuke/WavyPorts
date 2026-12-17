@@ -100,9 +100,9 @@ jobs:
               if any(w in low for w in ("update", "dlc", "patch")): continue
               # Support common chunk labels: part001, part 1, .nsp.001,
               # and _part_001.nsp. Parts are concatenated in numeric order below.
-              m = re.fullmatch(r"(.+?)[._ -]part[._ -]?(\\d+)(?:\\.(?:nsp|nsz|bin|[0-9]+))?", name, re.I)
+              m = re.fullmatch(r"(.+?)[._ -]part[._ -]?(\d+)(?:\\.(?:nsp|nsz|bin|[0-9]+))?", name, re.I)
               if not m:
-                  m = re.fullmatch(r"(.+?\\.(?:nsp|nsz))[._-](\\d{3,})", name, re.I)
+                  m = re.fullmatch(r"(.+?\\.(?:nsp|nsz))[._-](\d{3,})", name, re.I)
               if m and "naruto" in m.group(1).lower():
                   key, number = m.group(1), int(m.group(2))
                   bucket = groups.setdefault(key, {})
