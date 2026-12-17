@@ -161,7 +161,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/naruto-output"
           IMG="$(find "$RUNNER_TEMP/naruto-build" -type f -path "*/extract/v0/RomFS.img" -print -quit)"
           if [ -z "$IMG" ] || [ ! -s "$IMG" ]; then echo "::error::RomFS.img not found"; exit 1; fi
-          "$PYTHON_BIN" -I dm/tools/romfs.py "$IMG" ""
+          # romfs.py validates an extracted directory, not a packed .img. Validate the image header and complete index with romfs_image.py.
           "$PYTHON_BIN" -I dm/tools/romfs_image.py --identity "$IMG"
           shasum -a 256 "$IMG"
           mv "$IMG" "$RUNNER_TEMP/naruto-output/RomFS.img"
