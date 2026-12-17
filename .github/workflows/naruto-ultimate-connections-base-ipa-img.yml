@@ -94,7 +94,7 @@ jobs:
               if "naruto" in low and low.endswith((".nsp", ".nsz")):
                   single.append(item)
                   continue
-              m = re.fullmatch(r"(.+?)[._ -]part[._ -]?(\\d+)", name, re.I)
+              m = re.fullmatch(r"(.+?)[._ -]part[._ -]?(\d+)", name, re.I)
               if m and "naruto" in m.group(1).lower():
                   groups.setdefault(m.group(1), {})[int(m.group(2))] = item
           if len(single) == 1 and not groups:
@@ -137,7 +137,7 @@ jobs:
           PY
       - name: Write A14 no-BC runtime settings
         run: |
-          printf '%s\\n' 'DM_NO_BC_ASTC=all' > "$RUNNER_TEMP/naruto-env.txt"
+          printf '%s\n' 'DM_NO_BC_ASTC=all' > "$RUNNER_TEMP/naruto-env.txt"
       - name: Build iPhone IPA with RomFS kept separate
         id: build
         continue-on-error: true
