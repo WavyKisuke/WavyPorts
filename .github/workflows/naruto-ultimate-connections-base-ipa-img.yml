@@ -91,34 +91,42 @@ jobs:
               token = page.get("nextPageToken")
               if not token: break
           single, groups = [], {}
+          inventory = []
           for item in items:
               name = item.get("name", "").strip()
               low = name.lower()
-              if any(w in low for w in ("update", "dlc", "patch")): continue
-              # Support common chunk labels: part001, part 1, .nsp.001,
-              # and _part_001.nsp. Parts are concatenated in numeric order below.
+              inventory.append({"name": name, "size": item.get("size"), "mimeType": item.get("mimeType")})
+              if item.get("mimeType") == "application/vnd.google-apps.folder":
+                  continue
+              if any(w in low for w in ("update", "dlc", "patch")):
+                  continue
+              # Accept numbered chunks regardless of whether the uploader included
+              # the word "Naruto" in each filename.
               m = re.fullmatch(r"(.+?)[._ -]part[._ -]?(\d+)(?:\.(?:nsp|nsz|bin|[0-9]+))?", name, re.I)
               if not m:
                   m = re.fullmatch(r"(.+?\.(?:nsp|nsz))[._-](\d{3,})", name, re.I)
-              if m and "naruto" in m.group(1).lower():
-                  key, number = m.group(1), int(m.group(2))
+              if not m:
+                  m = re.fullmatch(r"(.+?)[._-](\d{3,})", name, re.I)
+              if m:
+                  key, number = m.group(1).strip(" ._-"), int(m.group(2))
                   bucket = groups.setdefault(key, {})
                   if number in bucket:
-                      raise SystemExit(f"Duplicate Naruto base part number {number}: {bucket[number]['name']} and {name}")
+                      raise SystemExit(f"Duplicate base part number {number}: {bucket[number]['name']} and {name}")
                   bucket[number] = item
                   continue
-              if "naruto" in low and low.endswith((".nsp", ".nsz")):
+              if low.endswith((".nsp", ".nsz")):
                   single.append(item)
           if len(single) == 1 and not groups:
               chosen, mode = single, "single"
           elif not single and len(groups) == 1:
               group = next(iter(groups.values()))
               nums = sorted(group)
-              if nums != list(range(1, len(nums) + 1)):
-                  raise SystemExit(f"Missing Naruto base part(s); found part numbers {nums}")
+              first = nums[0] if nums else 1
+              if first not in (0, 1) or nums != list(range(first, first + len(nums))):
+                  raise SystemExit(f"Base parts are not consecutive from 0 or 1; found part numbers {nums}")
               chosen, mode = [group[n] for n in nums], "parts"
           else:
-              raise SystemExit("Could not identify exactly one Naruto base NSP/NSZ or one consecutive Naruto.part001... part group. Candidates: " + json.dumps({"packages":[x["name"] for x in single],"part_groups":{k:sorted(v) for k,v in groups.items()}}))
+              raise SystemExit("Could not identify exactly one base NSP/NSZ or one numbered part group. Folder inventory: " + json.dumps({"packages":[x["name"] for x in single],"part_groups":{k:sorted(v) for k,v in groups.items()},"files":inventory}, ensure_ascii=False))
           sizes = [int(x.get("size") or 0) for x in chosen]
           if any(x <= 0 for x in sizes): raise SystemExit("Drive did not report valid sizes for all base files.")
           total = sum(sizes)
