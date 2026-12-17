@@ -145,9 +145,15 @@ int nvn_bc7_astc_on(void) {
     return v;
 }
 void nvn_bc7astc_block(const uint8_t *bc7, uint8_t *astc) { uint32_t o[4]; enc_block(bc7, o); memcpy(astc, o, 16); }
+typedef struct { const uint8_t *src; size_t pitch; uint32_t bw; uint8_t *dst; size_t dpitch; } bc7_rows;
+static void bc7_encode_row(void *ctx, size_t by) {
+    bc7_rows *r = (bc7_rows *)ctx;
+    for (uint32_t bx = 0; bx < r->bw; bx++)
+        nvn_bc7astc_block(r->src + by * r->pitch + bx * 16, r->dst + by * r->dpitch + (size_t)bx * 16);
+}
 void nvn_bc7astc(const uint8_t *src, size_t pitch, uint32_t w, uint32_t h, uint8_t *dst, size_t dpitch) {
     uint32_t bw = (w + 3) / 4, bh = (h + 3) / 4;
-    void (^row)(size_t) = ^(size_t by) { for (uint32_t bx = 0; bx < bw; bx++) nvn_bc7astc_block(src + by * pitch + bx * 16, dst + by * dpitch + (size_t)bx * 16); };
-    if ((size_t)bw * bh < 1024) { for (uint32_t by = 0; by < bh; by++) row(by); return; }
-    dispatch_apply(bh, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), row);   // a 2048x2048 level is 262,144 blocks: spread its rows over the cores
+    bc7_rows rows = { src, pitch, bw, dst, dpitch };
+    if ((size_t)bw * bh < 1024) { for (uint32_t by = 0; by < bh; by++) bc7_encode_row(&rows, by); return; }
+    dispatch_apply_f(bh, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), &rows, bc7_encode_row);
 }
