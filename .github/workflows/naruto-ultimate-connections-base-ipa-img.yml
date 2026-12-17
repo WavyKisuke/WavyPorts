@@ -160,7 +160,7 @@ jobs:
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/naruto-output"
           IMG="$(find "$RUNNER_TEMP/naruto-build" -type f -path "*/extract/v0/RomFS.img" -print -quit)"
-          if [ -z "$IMG" ] || [ ! -s "$IMG" ]; then echo "::warning::RomFS.img not found"; exit 0; fi
+          if [ -z "$IMG" ] || [ ! -s "$IMG" ]; then echo "::error::RomFS.img not found"; exit 1; fi
           "$PYTHON_BIN" -I dm/tools/romfs.py "$IMG" ""
           "$PYTHON_BIN" -I dm/tools/romfs_image.py --identity "$IMG"
           shasum -a 256 "$IMG"
@@ -172,7 +172,7 @@ jobs:
         run: |
           set -euo pipefail
           IPA="$RUNNER_TEMP/naruto-output/Naruto-Ultimate-Ninja-Storm-Connections-base-v0.ipa"
-          if [ ! -s "$IPA" ]; then echo "::warning::IPA not found"; exit 0; fi
+          if [ ! -s "$IPA" ]; then echo "::error::IPA not found"; exit 1; fi
           unzip -t "$IPA" | tail -3
           shasum -a 256 "$IPA"
           ls -lh "$IPA" "$RUNNER_TEMP/naruto-output/RomFS.img" 2>/dev/null || true
