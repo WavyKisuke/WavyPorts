@@ -103,9 +103,9 @@ jobs:
                   continue
               # Uploaded format: Naruto_001.part, Naruto_002.part, etc.
               # Also accept legacy Naruto.part001 / Naruto_part001 names.
-              m = re.fullmatch(r"(.+?)[._ -](\\d+)\\.part", name, re.I)
+              m = re.fullmatch(r"(.+?)[._ -](\d+)\.part", name, re.I)
               if not m:
-                  m = re.fullmatch(r"(.+?)[._ -]part[._ -]?(\\d+)", name, re.I)
+                  m = re.fullmatch(r"(.+?)[._ -]part[._ -]?(\d+)", name, re.I)
               if m and "naruto" in m.group(1).lower():
                   group = groups.setdefault(m.group(1).lower(), {})
                   number = int(m.group(2))
