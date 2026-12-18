@@ -28286,6 +28286,18 @@ static int b2tq_find_clean(const p_copy_b2t *c, size_t bytes, __strong id<MTLBuf
     *out_off = e->off;
     return 1;
 }
+// CPU decompression must observe GPU producers before reading compressed source bytes.
+static int bc_source_ready(uint64_t addr, uint64_t size) {
+    if (!pend_hits(addr, size) && !g_sbw_over && !sbw_hits(addr, addr + size) && !gw_live(addr, addr + size)) return 1;
+    if (!gpu_read_wait(WS_DIAG)) {
+        RED_ONCE(197, "software BC upload: GPU source did not complete; refusing to decode stale memory");
+        return 0;
+    }
+    static int once;
+    if (!once++) MLOG("software BC upload: waited for GPU-written source before decoding");
+    return 1;
+}
+
 static void copy_b2t(const p_copy_b2t *c, uint32_t size) {
     if (!c->tex) return;
     if (__builtin_expect(g_nrtmd != 0, 0) && rtmd_overlaps_tex(c->tex)) rt_mirror_drain();
@@ -28324,6 +28336,7 @@ static void copy_b2t(const p_copy_b2t *c, uint32_t size) {
         FILE *f = fopen(p, "wb"); if (f) { fwrite((const uint8_t *)sb.contents + mo, 1, img * nz, f); fclose(f); } } }
     uint32_t upf; int ubpp;
     if (is_astc4(t.pixelFormat) && nvn_fmt_bc((uint32_t)c->tex->d.format)) {   // No BC, BC1–3 stored as ASTC: the blocks in the source are transcoded on the CPU into a temporary buffer, then copied block-wise
+        if (!(c->flags & DM_COPY_SNAPSHOT) && !bc_source_ready(c->src, img * (size_t)nz)) return;
         const uint8_t *src = [sb contents];
         if (!src) { RED_ONCE(49, "no BC: the CPU cannot read the source buffer of a buffer→texture copy"); return; }
         size_t ap = (size_t)((c->r.width + 3) / 4) * 16, aimg = ap * ((c->r.height + 3) / 4);
@@ -28336,6 +28349,7 @@ static void copy_b2t(const p_copy_b2t *c, uint32_t size) {
         return;
     }
     if (bc_unpack(c->tex->d.format, &upf, &ubpp)) {   // No BC: the compressed blocks in the source are decompressed on the CPU into a temporary buffer, then copied pixel-wise into the decompressed-format texture
+        if (!(c->flags & DM_COPY_SNAPSHOT) && !bc_source_ready(c->src, img * (size_t)nz)) return;
         const uint8_t *src = [sb contents];
         if (!src) { RED_ONCE(49, "no BC: the CPU cannot read the source buffer of a buffer→texture copy"); return; }
         size_t up = (size_t)c->r.width * ubpp, uimg = up * c->r.height;
