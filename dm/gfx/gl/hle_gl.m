@@ -3415,9 +3415,10 @@ static void compressed_impl(const compressed_args *a) {
                 if (!decoded) { RED1("BC subtexture decode failed for %dx%d %s", a->w, a->h, g_fmt[source_fmt].name); return; }
                 if (!t->made && !t->slevels && l->data && l->w == w && l->h == h) {
                     size_t ll = l->pitch * l->h;
+                    size_t out_bpp = g_fmt[f].bytes;
                     for (GLsizei y = 0; y < a->h; y++)
-                        memcpy((uint8_t *)l->data + (size_t)(a->z + k) * ll + (size_t)(a->y + y) * l->pitch + (size_t)a->x * m->bytes,
-                               (uint8_t *)decoded + (size_t)y * pitch, (size_t)a->w * m->bytes);
+                        memcpy((uint8_t *)l->data + (size_t)(a->z + k) * ll + (size_t)(a->y + y) * l->pitch + (size_t)a->x * out_bpp,
+                               (uint8_t *)decoded + (size_t)y * pitch, (size_t)a->w * out_bpp);
                 } else {
                     if (!t->made && !tex_make(t, 0)) { free(decoded); return; }
                     if (!t->tex || a->level >= t->levels) { free(decoded); gl_error(GL_INVALID_OPERATION); return; }
