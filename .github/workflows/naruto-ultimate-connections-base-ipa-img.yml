@@ -73,18 +73,42 @@ jobs:
         timeout-minutes: 120
         env:
           GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
+          GOOGLE_OAUTH_CLIENT_ID: ${{ secrets.GOOGLE_OAUTH_CLIENT_ID }}
+          GOOGLE_OAUTH_CLIENT_SECRET: ${{ secrets.GOOGLE_OAUTH_CLIENT_SECRET }}
+          GOOGLE_OAUTH_REFRESH_TOKEN: ${{ secrets.GOOGLE_OAUTH_REFRESH_TOKEN }}
         run: |
           set -euo pipefail
           "$PYTHON_BIN" - <<'PY'
           import json, os, re, shutil
           from pathlib import Path
           from google.oauth2 import service_account
+          from google.oauth2.credentials import Credentials as UserCredentials
           from googleapiclient.discovery import build
           from googleapiclient.http import MediaIoBaseDownload
+          scope = ["https://www.googleapis.com/auth/drive.readonly"]
+          oauth_id = os.environ.get("GOOGLE_OAUTH_CLIENT_ID", "").strip()
+          oauth_secret = os.environ.get("GOOGLE_OAUTH_CLIENT_SECRET", "").strip()
+          oauth_refresh = os.environ.get("GOOGLE_OAUTH_REFRESH_TOKEN", "").strip()
           raw = os.environ.get("GOOGLE_SERVICE_ACCOUNT_JSON", "").strip()
-          if not raw:
-              raise SystemExit("Missing GOOGLE_SERVICE_ACCOUNT_JSON Actions secret")
-          creds = service_account.Credentials.from_service_account_info(json.loads(raw), scopes=["https://www.googleapis.com/auth/drive.readonly"])
+          if oauth_id and oauth_secret and oauth_refresh:
+              creds = UserCredentials(
+                  token=None,
+                  refresh_token=oauth_refresh,
+                  token_uri="https://oauth2.googleapis.com/token",
+                  client_id=oauth_id,
+                  client_secret=oauth_secret,
+                  scopes=scope,
+              )
+              print("Authenticating to Google Drive with the owner's OAuth account.")
+          elif raw:
+              creds = service_account.Credentials.from_service_account_info(json.loads(raw), scopes=scope)
+              print("Authenticating to Google Drive with the configured service account.")
+          else:
+              raise SystemExit(
+                  "Google Drive authentication is not configured. Add GOOGLE_OAUTH_CLIENT_ID, "
+                  "GOOGLE_OAUTH_CLIENT_SECRET, and GOOGLE_OAUTH_REFRESH_TOKEN from the main Google "
+                  "account, or share the folder with the service account configured in GOOGLE_SERVICE_ACCOUNT_JSON."
+              )
           drive = build("drive", "v3", credentials=creds, cache_discovery=False)
           folder = os.environ["GOOGLE_DRIVE_FOLDER_ID"]
           items, token = [], None
