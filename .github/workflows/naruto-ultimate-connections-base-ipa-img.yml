@@ -148,8 +148,11 @@ jobs:
           root = Path(os.environ["RUNNER_TEMP"]) / "naruto-input"
           root.mkdir(parents=True, exist_ok=True)
           free = shutil.disk_usage(root).free
-          required = max(int(total * 2.5) + 20 * 1024**3, 30 * 1024**3)
-          print(f"Base package: {total/1024**3:.2f} GiB; free: {free/1024**3:.2f} GiB; conservative required: {required/1024**3:.2f} GiB")
+          # The NSP is downloaded once, then removed before IPA packaging. Reserve roughly
+          # 2x the input size for extraction/build intermediates plus an 8 GiB safety margin.
+          # The previous 2.5x + 20 GiB rule rejected this runner despite 41.88 GiB being free.
+          required = max(int(total * 2.0) + 8 * 1024**3, 30 * 1024**3)
+          print(f"Base package: {total/1024**3:.2f} GiB; free: {free/1024**3:.2f} GiB; required with safety reserve: {required/1024**3:.2f} GiB")
           if free < required: raise SystemExit("Not enough disk headroom for the base package, extracted RomFS IMG, shaders, IPA and safety reserve.")
           suffix = Path(chosen[0]["name"]).suffix.lower() if mode == "single" else ".nsp"
           target = root / ("Naruto-base-v0" + suffix)
@@ -190,7 +193,7 @@ jobs:
             --progress lines
       - name: Verify and collect RomFS IMG
         id: img
-        if: always()
+        if: always() && steps.build.outcome == 'success'
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/naruto-output"
@@ -203,7 +206,7 @@ jobs:
           df -h "$RUNNER_TEMP"
       - name: Verify IPA
         id: ipa
-        if: always()
+        if: always() && steps.build.outcome == 'success'
         run: |
           set -euo pipefail
           IPA="$RUNNER_TEMP/naruto-output/Naruto-Ultimate-Ninja-Storm-Connections-base-v0.ipa"
