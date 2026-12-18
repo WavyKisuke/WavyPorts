@@ -4559,7 +4559,7 @@ def _main(args, cleanup):
     if gfx == 'nvn': check_metal(py, repo, env)   # before the captures and the shader split, which take minutes
     for on, k in ((glslc, 'glslc_capture'), (vkcap, 'vk_capture'), (glcap, 'gl_capture'), (uedec, 'ue_decode'), (gfx == 'nvn' and src['oodle_packs'][0], 'oodle_packs'), (gfx == 'nvn' and src['ue_legacy'][0], 'ue_legacy')):
         if on: say(src[k][1])
-    PROG.add(glslc + vkcap + glcap + uedec + (gfx == 'nvn') + 2 * nvn_gl)
+    PROG.add(glslc + vkcap + glcap + uedec + (gfx == 'nvn') + nvn_gl)
     aoc = stage_external_dlc(work, aoc_dir) if aoc_dir is not None else extract_aoc(nx, keys, repo, work, app, fam, logs)
     dlc_roms = sorted(p for p in aoc.iterdir() if not p.name.startswith('._') and (p.is_dir() or p.suffix.lower() == '.img')) if aoc else []
     base = next((dirs[v] for v in versions if picks[v][1] is None), dirs[versions[0]])   # the folder the base game was extracted to alone
@@ -4674,9 +4674,22 @@ def _main(args, cleanup):
         disk_checkpoint('before iOS shader-library compilation', work, 6)
         ios = build_shaders(py, repo, sh, xlate, env, logs, g, pkey, mac, seen, None if mac else ios_wants_pulling(g, ios_gpus(gpu_opt, g, default_gpu_opt), prepare_xcode, env))
         if nvn_gl:
-            mac_out = ios if mac else sh / 'cache'
-            cap = capture_shaders(repo, game, patched, work, env, logs, g, 'gl', msl=mac_out, aoc=aoc)
-            build_gl_shaders(py, repo, [cap], sh, env, logs, g, mac=mac, mac_out=mac_out)
+            # Naruto's secondary renderer is OpenGL, but booting this NVN game in the
+            # GitHub virtual Mac still enters the NVN Metal 4 command-allocator path.
+            # The runner's paravirtualized GPU has no Metal 4, so runtime capture aborts
+            # before it can collect a single GL shader. Translate the sources embedded
+            # in the game's main NSO and RomFS directly instead; gl_shaders.py scans
+            # both roots and builds the iOS GL library without starting the game host.
+            gl_roots = [rfs.source(game), game / 'ExeFS/main']
+            say('NVN secondary OpenGL: extracting embedded GLSL from RomFS and ExeFS/main (no Mac game boot)')
+            try:
+                build_gl_shaders(py, repo, gl_roots, sh, env, logs, g, mac=mac,
+                                 provisional=bool(provisional or derived or ALLOW_DAMAGED),
+                                 dlc_roms=dlc_roms)
+            except BuildError as e:
+                raise BuildError('offline OpenGL shader extraction for the NVN secondary renderer failed; '
+                                 'the GitHub virtual Mac cannot safely runtime-capture this NVN game '
+                                 'because its GPU lacks Metal 4. Inspect gl shader build logs. ' + str(e)) from e
     motion = MOTION if args.motion is None else args.motion
     jit = uses_jit(game / 'ExeFS')
     if jit and not mac and not mac_pack: capture_jit(py, repo, game, patched, work, env, logs, g)   # the iPhone runs no code made at run time: it serves the plugin's output from an image
