@@ -41,9 +41,9 @@ jobs:
       - name: Compile-check A14 BC texture fallback
         run: |
           set -euo pipefail
-          clang -std=gnu11 -fsyntax-only \\
-            dm/gfx/tex/nvn_bcdec.c \\
-            dm/gfx/tex/nvn_bc2astc.c \\
+          clang -std=gnu11 -fsyntax-only \
+            dm/gfx/tex/nvn_bcdec.c \
+            dm/gfx/tex/nvn_bc2astc.c \
             dm/gfx/tex/nvn_bc7astc.c
       - name: Install dependencies
         run: |
@@ -61,7 +61,7 @@ jobs:
           df -h "$RUNNER_TEMP"
       - name: Write PROD_KEYS from Actions secret
         env:
-          PROD_KEYS: \${{ secrets.PROD_KEYS }}
+          PROD_KEYS: ${{ secrets.PROD_KEYS }}
         run: |
           set -euo pipefail
           test -n "$PROD_KEYS" || { echo "::error::Missing PROD_KEYS secret"; exit 1; }
@@ -72,7 +72,7 @@ jobs:
       - name: Download and merge base-game parts
         timeout-minutes: 120
         env:
-          GOOGLE_SERVICE_ACCOUNT_JSON: \${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
+          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
         run: |
           set -euo pipefail
           "$PYTHON_BIN" - <<'PY'
@@ -208,7 +208,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: Naruto-Ultimate-Ninja-Storm-Connections-base-v0-IPA
-          path: \${{ runner.temp }}/naruto-output/Naruto-Ultimate-Ninja-Storm-Connections-base-v0.ipa
+          path: ${{ runner.temp }}/naruto-output/Naruto-Ultimate-Ninja-Storm-Connections-base-v0.ipa
           if-no-files-found: warn
           compression-level: 0
           retention-days: 7
@@ -217,7 +217,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: Naruto-Ultimate-Ninja-Storm-Connections-base-v0-RomFS-IMG
-          path: \${{ runner.temp }}/naruto-output/RomFS.img
+          path: ${{ runner.temp }}/naruto-output/RomFS.img
           if-no-files-found: warn
           compression-level: 0
           retention-days: 7
