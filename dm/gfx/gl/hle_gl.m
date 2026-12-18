@@ -3165,6 +3165,17 @@ static int tex_unsized_ifmt(GLenum ifmt) {
 }
 static void tex_storage_set(tex_t *t, GLsizei levels, GLenum ifmt, int f, GLsizei w, GLsizei h, GLsizei d) {
     if (t->made || t->defined) tex_drop(t);
+    // Immutable compressed storage has no pixel payload to decode yet. On devices
+    // without BC support, allocate the decoded RGBA format up front so subsequent
+    // glCompressedTexSubImage* calls decode into the same format instead of letting
+    // tex_make pass an unsupported BC MTLPixelFormat to Metal (e.g. BC3 = 134).
+    if (g_dev && ![g_dev supportsBCTextureCompression]) {
+        uint32_t nvn_fmt = 0; int block_bytes = 0, out_fmt = -1;
+        if (gl_bc_unpack_info(f, &nvn_fmt, &block_bytes, &out_fmt)) {
+            GLOG("immutable storage fallback: %s -> %s", g_fmt[f].name, g_fmt[out_fmt].name);
+            f = out_fmt;
+        }
+    }
     t->fmt = f; t->ifmt = ifmt; t->w = w; t->h = h; t->d = d; t->slevels = levels; t->smp_dirty = 1;
 }
 static void tex_storage(GLenum target, GLsizei levels, GLenum ifmt, GLsizei w, GLsizei h, GLsizei d) {
