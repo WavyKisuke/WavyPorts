@@ -101,19 +101,38 @@ jobs:
               if "naruto" in low and low.endswith((".nsp", ".nsz")):
                   single.append(item)
                   continue
-              m = re.fullmatch(r"(.+?)[._ -]part[._ -]?(\d+)", name, re.I)
+              # Uploaded format: Naruto_001.part, Naruto_002.part, etc.
+              # Also accept legacy Naruto.part001 / Naruto_part001 names.
+              m = re.fullmatch(r"(.+?)[._ -](\\d+)\\.part", name, re.I)
+              if not m:
+                  m = re.fullmatch(r"(.+?)[._ -]part[._ -]?(\\d+)", name, re.I)
               if m and "naruto" in m.group(1).lower():
-                  groups.setdefault(m.group(1), {})[int(m.group(2))] = item
-          if len(single) == 1 and not groups:
-              chosen, mode = single, "single"
-          elif not single and len(groups) == 1:
-              group = next(iter(groups.values()))
+                  group = groups.setdefault(m.group(1).lower(), {})
+                  number = int(m.group(2))
+                  if number in group:
+                      raise SystemExit(f"Duplicate Naruto split part number: {number}")
+                  group[number] = item
+          valid_groups = []
+          for group_name, group in groups.items():
               nums = sorted(group)
               if nums != list(range(1, len(nums) + 1)):
-                  raise SystemExit(f"Missing Naruto base part(s); found part numbers {nums}")
-              chosen, mode = [group[n] for n in nums], "parts"
+                  raise SystemExit(f"Missing Naruto base part(s) in {group_name}; found part numbers {nums}")
+              valid_groups.append([group[n] for n in nums])
+          if len(single) > 1 or len(valid_groups) > 1:
+              raise SystemExit("Found multiple Naruto base package candidates: " + json.dumps({"packages":[x["name"] for x in single],"part_groups":{k:sorted(v) for k,v in groups.items()}}))
+          if single and valid_groups:
+              part_bytes = sum(int(x.get("size") or 0) for x in valid_groups[0])
+              full_bytes = int(single[0].get("size") or 0)
+              if part_bytes != full_bytes:
+                  raise SystemExit(f"Original NSP and split parts disagree in size ({full_bytes} vs {part_bytes} bytes); refusing an ambiguous build.")
+              chosen, mode = valid_groups[0], "parts"
+              print("Found both original NSP and split parts with matching total size; rebuilding from split parts.")
+          elif valid_groups:
+              chosen, mode = valid_groups[0], "parts"
+          elif len(single) == 1:
+              chosen, mode = single, "single"
           else:
-              raise SystemExit("Could not identify exactly one Naruto base NSP/NSZ or one consecutive Naruto.part001... part group. Candidates: " + json.dumps({"packages":[x["name"] for x in single],"part_groups":{k:sorted(v) for k,v in groups.items()}}))
+              raise SystemExit("Could not identify a Naruto base NSP/NSZ or numbered .part files. Candidates: " + json.dumps({"packages":[x["name"] for x in single],"part_groups":{k:sorted(v) for k,v in groups.items()}}))
           sizes = [int(x.get("size") or 0) for x in chosen]
           if any(x <= 0 for x in sizes): raise SystemExit("Drive did not report valid sizes for all base files.")
           total = sum(sizes)
