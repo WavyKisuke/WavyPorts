@@ -92,7 +92,7 @@ jobs:
           folder = os.environ["GOOGLE_DRIVE_FOLDER_ID"]
           items, token = [], None
           while True:
-              page = drive.files().list(q=f"'{folder}' in parents and trashed = false", pageSize=1000, pageToken=token, fields="nextPageToken,files(id,name,size,mimeType)", supportsAllDrives=True, includeItemsFromAllDrives=True).execute(num_retries=5)
+              page = drive.files().list(q=f"'{folder}' in parents and trashed = false", pageSize=1000, pageToken=token, fields="nextPageToken,files(id,name,size,mimeType,md5Checksum)", supportsAllDrives=True, includeItemsFromAllDrives=True).execute(num_retries=5)
               items.extend(page.get("files", []))
               token = page.get("nextPageToken")
               if not token: break
@@ -113,7 +113,18 @@ jobs:
                   group = groups.setdefault(m.group(1).lower(), {})
                   number = int(m.group(2))
                   if number in group:
-                      raise SystemExit(f"Duplicate Naruto split part number: {number}")
+                      previous = group[number]
+                      same_size = int(previous.get("size") or 0) == int(item.get("size") or 0)
+                      previous_md5 = previous.get("md5Checksum")
+                      current_md5 = item.get("md5Checksum")
+                      if same_size and previous_md5 and current_md5 and previous_md5 == current_md5:
+                          print(f"Duplicate identical Drive copy ignored: {name} (part {number:03d})")
+                          continue
+                      raise SystemExit(
+                          f"Conflicting duplicate Naruto part {number:03d}: "
+                          f"{previous['name']} (md5={previous_md5}) vs "
+                          f"{name} (md5={current_md5}); refusing to merge ambiguous data."
+                      )
                   group[number] = item
           valid_groups = []
           for group_name, group in groups.items():
