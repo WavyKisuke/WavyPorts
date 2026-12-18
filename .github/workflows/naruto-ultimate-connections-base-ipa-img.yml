@@ -193,7 +193,7 @@ jobs:
             --progress lines
       - name: Verify and collect RomFS IMG
         id: img
-        if: always() && steps.build.outcome == 'success'
+        if: always()
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/naruto-output"
@@ -206,7 +206,7 @@ jobs:
           df -h "$RUNNER_TEMP"
       - name: Verify IPA
         id: ipa
-        if: always() && steps.build.outcome == 'success'
+        if: always()
         run: |
           set -euo pipefail
           IPA="$RUNNER_TEMP/naruto-output/Naruto-Ultimate-Ninja-Storm-Connections-base-v0.ipa"
