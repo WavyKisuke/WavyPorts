@@ -29,6 +29,8 @@
 #include <math.h>
 #include <stdatomic.h>
 #include <time.h>
+#include <errno.h>
+#include <sys/stat.h>
 #if TARGET_OS_OSX
 #include <crt_externs.h>
 #include <signal.h>
@@ -4089,9 +4091,21 @@ static void sh_compile_capture(shader_t *s, const char *stage, const char *sourc
 }
 #endif
 
+static int sh_capture_dir_ready(void) {
+    struct stat st;
+    if (!g_capture_dir || !g_capture_dir[0]) return 0;
+    if (stat(g_capture_dir, &st) == 0) return S_ISDIR(st.st_mode);
+    if (mkdir(g_capture_dir, 0700) != 0 && errno != EEXIST) return 0;
+    return stat(g_capture_dir, &st) == 0 && S_ISDIR(st.st_mode);
+}
+
 static void sh_capture(shader_t *s) {
     const char *stage = s->type == GL_VERTEX_SHADER ? "vert" : "frag";
     char path[PATH_MAX], temp[sizeof path + 32];
+    if (!sh_capture_dir_ready()) {
+        RED1("shader capture cannot create directory %s: %s", g_capture_dir ? g_capture_dir : "(unset)", strerror(errno));
+        return;
+    }
     if (snprintf(path, sizeof path, "%s/%s.%s", g_capture_dir, s->key, stage) >= (int)sizeof path) {
         RED1("shader capture path too long: %s", g_capture_dir);
         return;
