@@ -22,6 +22,7 @@
 #include "../nvn/nvn_mtl.h"
 #include "../nvn/host_msl.h"
 #include "gl_aliases.h"
+#include "../tex/nvn_bcdec.h"
 #import <Metal/Metal.h>
 #include <CommonCrypto/CommonDigest.h>
 #include <TargetConditionals.h>
@@ -3015,6 +3016,37 @@ static int unpack_resolve(const void *p, size_t need, const void **out) {
 typedef struct { GLenum target; GLint level, ifmt, x, y; GLsizei w, h; GLenum format, type; const void *pixels; GLsizei size; int sub, compressed, dsa; GLuint tex_name; } teximg_args;
 static void teximg_impl(const teximg_args *a) __attribute__((used));
 BIGSTUB(teximg_impl);
+// OpenGL DXT1/3/5 uploads must not pass BC pixel formats to Metal on A14-class GPUs.
+// The NVN texture path already ships this decoder; reuse it here so GL textures get real
+// RGBA bytes (and the correct sRGB interpretation) before tex_make creates the Metal texture.
+static int gl_bc_unpack_info(int f, uint32_t *nvn_fmt, int *block_bytes, int *out_fmt) {
+    switch (f) {
+        case F_BC1_RGB: *nvn_fmt = 0x41; *block_bytes = 8; *out_fmt = F_RGBA8; return 1;
+        case F_BC1: *nvn_fmt = 0x42; *block_bytes = 8; *out_fmt = F_RGBA8; return 1;
+        case F_BC2: *nvn_fmt = 0x43; *block_bytes = 16; *out_fmt = F_RGBA8; return 1;
+        case F_BC3: *nvn_fmt = 0x44; *block_bytes = 16; *out_fmt = F_RGBA8; return 1;
+        case F_BC1_SRGB: *nvn_fmt = 0x45; *block_bytes = 8; *out_fmt = F_SRGBA8; return 1;
+        case F_BC2_SRGB: *nvn_fmt = 0x47; *block_bytes = 16; *out_fmt = F_SRGBA8; return 1;
+        case F_BC3_SRGB: *nvn_fmt = 0x48; *block_bytes = 16; *out_fmt = F_SRGBA8; return 1;
+        default: return 0;
+    }
+}
+static void *gl_bc_unpack_pixels(const void *src, uint32_t w, uint32_t h, uint32_t nvn_fmt, int block_bytes, int src_fmt, int out_fmt, size_t *pitch_out) {
+    size_t dp = fmt_pitch(out_fmt, w);
+    uint8_t *dst = zalloc(dp * h + 1);
+    *pitch_out = dp;
+    if (!src) return dst;
+    size_t sp = (size_t)((w + 3) / 4) * (size_t)block_bytes;
+    if (nvn_bc_decode(nvn_fmt, src, sp, w, h, dst, dp) != 0) {
+        free(dst);
+        return NULL;
+    }
+    // GL's RGB DXT1 variant has no one-bit alpha channel: force opaque alpha even
+    // for blocks whose DXT1 colour endpoints select the transparent mode.
+    if (src_fmt == F_BC1_RGB) for (uint32_t y = 0; y < h; y++)
+        for (uint32_t x = 0; x < w; x++) dst[(size_t)y * dp + (size_t)x * 4 + 3] = 255;
+    return dst;
+}
 static void teximg_impl(const teximg_args *a) {
     @autoreleasepool {
         if (a->sub) {
@@ -3048,19 +3080,39 @@ static void teximg_impl(const teximg_args *a) {
         int cv, f = fmt_pick(a->ifmt, a->format, a->type, &cv);
         if (f < 0) { static GLint seen[16]; static int n; int k = 0; for (int i = 0; i < n; i++) k |= seen[i] == a->ifmt; if (!k && n < 16) { seen[n++] = a->ifmt; GLOG("[RED] texture internal format %#x (format %#x, type %#x) not mapped", a->ifmt, a->format, a->type); } return; }
         const void *src = a->pixels;
+        size_t pitch = 0;
+        void *conv = NULL;
+        uint32_t bc_nvn_fmt = 0; int bc_block_bytes = 0, bc_out_fmt = -1;
+        int bc_fallback = a->compressed && g_dev && ![g_dev supportsBCTextureCompression] &&
+                          gl_bc_unpack_info(f, &bc_nvn_fmt, &bc_block_bytes, &bc_out_fmt);
         if (a->compressed) {
-            size_t need = fmt_pitch(f, a->w) * fmt_rows(f, a->h);
-            if (g_fmt[f].kind != K_BLOCK || (size_t)a->size < need) { RED1("glCompressedTexImage2D: %d bytes for %dx%d %s (%zu expected)", a->size, a->w, a->h, g_fmt[f].name, need); return; }
+            size_t need;
+            if (bc_fallback) {
+                need = (size_t)((a->w + 3) / 4) * (size_t)((a->h + 3) / 4) * (size_t)bc_block_bytes;
+            } else {
+                need = fmt_pitch(f, a->w) * fmt_rows(f, a->h);
+                if (g_fmt[f].kind != K_BLOCK) { gl_error(GL_INVALID_ENUM); return; }
+            }
+            if ((size_t)a->size < need) { RED1("glCompressedTexImage2D: %d bytes for %dx%d %s (%zu expected)", a->size, a->w, a->h, g_fmt[f].name, need); return; }
             if (!unpack_resolve(a->pixels, need, &src)) return;
-        } else if (cv != CV_NONE) {
-            size_t need = unpack_layout(a->w, a->h, a->format, a->type, f, cv, NULL, NULL, NULL);
-            if (!unpack_resolve(a->pixels, need, &src)) return;
+            if (bc_fallback) {
+                int source_fmt = f;
+                conv = gl_bc_unpack_pixels(src, a->w, a->h, bc_nvn_fmt, bc_block_bytes, source_fmt, bc_out_fmt, &pitch);
+                if (!conv) { RED1("BC texture decode failed for %dx%d %s", a->w, a->h, g_fmt[source_fmt].name); return; }
+                f = bc_out_fmt;
+                GLOG("A14 GL texture fallback: decoded %s %dx%d to %s", g_fmt[source_fmt].name, a->w, a->h, g_fmt[f].name);
+            } else {
+                conv = pixels_convert(src, a->w, a->h, 0, 0, f, CV_COPY, &pitch);
+            }
+        } else {
+            if (cv != CV_NONE) {
+                size_t need = unpack_layout(a->w, a->h, a->format, a->type, f, cv, NULL, NULL, NULL);
+                if (!unpack_resolve(a->pixels, need, &src)) return;
+            }
+            if (cv == CV_NONE && (src || S.unpack_buf.obj)) { RED1("texture data of format %#x type %#x into %s not converted (zeros)", a->format, a->type, g_fmt[f].name); }
+            if (cv == CV_INDEX && !S.color_table) RED1("colour-index texture data with GL_COLOR_TABLE disabled");
+            conv = pixels_convert(cv == CV_NONE ? NULL : src, a->w, a->h, a->format, a->type, f, cv, &pitch);
         }
-        if (cv == CV_NONE && (src || S.unpack_buf.obj)) { RED1("texture data of format %#x type %#x into %s not converted (zeros)", a->format, a->type, g_fmt[f].name); }
-        if (cv == CV_INDEX && !S.color_table) RED1("colour-index texture data with GL_COLOR_TABLE disabled");
-        size_t pitch; void *conv;
-        if (a->compressed) conv = pixels_convert(src, a->w, a->h, 0, 0, f, CV_COPY, &pitch);
-        else conv = pixels_convert(cv == CV_NONE ? NULL : src, a->w, a->h, a->format, a->type, f, cv, &pitch);
         tex_t *t = a->dsa ? tex_of(a->tex_name) : tex_image_bound(a->target);
         tex_image(t, a->target, a->level, a->ifmt, f, a->w, a->h, 1, src || a->compressed ? conv : (free(conv), (void *)NULL), pitch);
     }
