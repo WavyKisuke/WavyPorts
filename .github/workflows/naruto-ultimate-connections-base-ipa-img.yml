@@ -196,7 +196,8 @@ jobs:
           if [ ! -s "$IPA" ]; then echo "::error::IPA not found"; exit 1; fi
           unzip -t "$IPA" | tail -3
           echo "Checking the packaged OpenGL shader table and Metal library..."
-          unzip -Z1 "$IPA" | grep -E '(^|/)msl/gl/gl_shaders\\.(tsv|metallib)
+          unzip -Z1 "$IPA" | grep -F '/msl/gl/gl_shaders.tsv' || { echo "::error::IPA is missing msl/gl/gl_shaders.tsv"; exit 1; }
+          unzip -Z1 "$IPA" | grep -F '/msl/gl/gl_shaders.metallib' || { echo "::error::IPA is missing msl/gl/gl_shaders.metallib"; exit 1; }
           ls -lh "$IPA" "$RUNNER_TEMP/naruto-output/RomFS.img" 2>/dev/null || true
           df -h "$RUNNER_TEMP"
       - name: Upload base IPA
