@@ -4549,7 +4549,7 @@ def _main(args, cleanup):
     glslc = gfx == 'nvn' and src['glslc_capture'][0]   # shaders the game compiles at run time, captured in the Mac host (capture_glslc)
     vkcap = gfx == 'vulkan' and (src['vk_capture'][0] or bool(vk_want))   # SPIR-V shaders the game generates at run time, captured in the Mac host (capture_shaders)
     glcap = gfx == 'gl' and not src.get('gl_fixed', (False,))[0] and (src['gl_capture'][0] or bool(gl_want))
-    nvn_gl = gfx == 'nvn' and bool(gl_want)   # NVN presents, with run-time GLSL for a second renderer in the same program
+    # Some NVN games also create a secondary OpenGL context without a committed gl_capture.tsv.\n    # DM_NVN_GL_CAPTURE=1 opts those builds into the same runtime capture path used by registered GL profiles.\n    nvn_gl = gfx == 'nvn' and (bool(gl_want) or os.environ.get('DM_NVN_GL_CAPTURE') == '1')
     uedec = gfx == 'nvn' and src['ue_decode'][0]   # Unreal Engine shaders, Oodle-compressed in the paks' shader code archives, decoded in the Mac host (decode_ue_shaders)
     if gfx == 'vulkan': say(f'Vulkan game ({src["graphics"][1]}): vk_shaders.py translates the shaders instead of the NVN shader chain')
     if gfx == 'gl': say(f'OpenGL game ({src["graphics"][1]}): gl_shaders.py translates the shaders instead of the NVN shader chain')
