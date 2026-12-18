@@ -5215,12 +5215,22 @@ static MTLTextureUsage img_usage(const tex_t *t, MTLPixelFormat pf) {
 // Metal leaves MTLTextureUsageShaderAtomic out of a texture's usage property (0x3 for a texture made with 0x23), so it cannot be read back: every shader-writable R32Uint / R32Sint
 // texture the host makes has it (img_usage, tex_upgrade, dummy_img_atomic), and that is what this tests
 static int tex_atomic_capable(id<MTLTexture> base) { return pf_atomic(base.pixelFormat) && (base.usage & MTLTextureUsageShaderWrite); }   // RG32Uint too on Apple GPU family 9 (pf_atomic)
-// The GPU does not support BC compressed formats (A15 / A16 etc.): BC textures are created in the decompressed format and decompressed on the CPU at upload / buffer→texture copy time (nvn_bcdec.c).
-// (d2r-mobile converted most of its textures to ASTC offline with a supplementary pack; that tool is not part of this repository, so here every BC texture takes this path). The test switch DM_TEST_NO_BC=1 forces this path on any machine
+// iOS uses the no-BC path even if Metal's broad capability bit is set: individual BC
+// formats can still be rejected by newTextureWithDescriptor on A14-class devices.
+// BC1–3 are transcoded to ASTC when DM_NO_BC_ASTC=all; BC4–7 / BC6H use the CPU decoder.
 static int no_bc(void) {
     static int v = -1;
-    if (v < 0) { const char *e = getenv("DM_TEST_NO_BC"); v = (e && *e && strcmp(e, "0")) || ![g_dev supportsBCTextureCompression];
-        if (v) MLOG("the GPU has no BC compressed formats%s: BC textures are stored as ASTC 4x4 (BC1–3) or decompressed (see the DM_NO_BC_ASTC line)", e && *e && strcmp(e, "0") ? " (test switch DM_TEST_NO_BC)" : ""); }
+    if (v < 0) {
+        const char *e = getenv("DM_TEST_NO_BC");
+#if TARGET_OS_IPHONE
+        int platform_no_bc = 1;
+#else
+        int platform_no_bc = ![g_dev supportsBCTextureCompression];
+#endif
+        v = (e && *e && strcmp(e, "0")) || platform_no_bc;
+        if (v) MLOG("using the no-BC texture path%s: BC1–3 use ASTC 4x4 when enabled; remaining BC formats are decompressed",
+                    e && *e && strcmp(e, "0") ? " (test switch DM_TEST_NO_BC)" : TARGET_OS_IPHONE ? " (iOS compatibility)" : "");
+    }
     return v;
 }
 static int bc_unpack(uint32_t nvn_fmt, uint32_t *pf, int *bpp) { return no_bc() && nvn_bc_unpacked(nvn_fmt, pf, bpp); }
