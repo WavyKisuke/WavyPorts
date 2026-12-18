@@ -3017,9 +3017,17 @@ static int unpack_resolve(const void *p, size_t need, const void **out) {
 typedef struct { GLenum target; GLint level, ifmt, x, y; GLsizei w, h; GLenum format, type; const void *pixels; GLsizei size; int sub, compressed, dsa; GLuint tex_name; } teximg_args;
 static void teximg_impl(const teximg_args *a) __attribute__((used));
 BIGSTUB(teximg_impl);
-// OpenGL DXT1/3/5 uploads must not pass BC pixel formats to Metal on A14-class GPUs.
-// The NVN texture path already ships this decoder; reuse it here so GL textures get real
-// RGBA bytes (and the correct sRGB interpretation) before tex_make creates the Metal texture.
+// OpenGL BC uploads on iOS are decoded before Metal texture creation. Some A14 Metal
+// devices can report broad BC-compression support while individual BC pixel formats (notably
+// BC3) still fail texture creation with an invalid pixelFormat. Do not use that broad capability
+// bit as the gate on iOS; retain the hardware-compressed path on macOS when it is supported.
+static int gl_bc_fallback_required(void) {
+#if TARGET_OS_IPHONE
+    return 1;
+#else
+    return g_dev && ![g_dev supportsBCTextureCompression];
+#endif
+}
 static int gl_bc_unpack_info(int f, uint32_t *nvn_fmt, int *block_bytes, int *out_fmt) {
     switch (f) {
         case F_BC1_RGB: *nvn_fmt = 0x41; *block_bytes = 8; *out_fmt = F_RGBA8; return 1;
@@ -3092,7 +3100,7 @@ static void teximg_impl(const teximg_args *a) {
         size_t pitch = 0;
         void *conv = NULL;
         uint32_t bc_nvn_fmt = 0; int bc_block_bytes = 0, bc_out_fmt = -1;
-        int bc_fallback = a->compressed && g_dev && ![g_dev supportsBCTextureCompression] &&
+        int bc_fallback = a->compressed && gl_bc_fallback_required() &&
                           gl_bc_unpack_info(f, &bc_nvn_fmt, &bc_block_bytes, &bc_out_fmt);
         if (a->compressed) {
             size_t need;
@@ -3178,7 +3186,7 @@ static void tex_storage_set(tex_t *t, GLsizei levels, GLenum ifmt, int f, GLsize
     // without BC support, allocate the decoded RGBA format up front so subsequent
     // glCompressedTexSubImage* calls decode into the same format instead of letting
     // tex_make pass an unsupported BC MTLPixelFormat to Metal (e.g. BC3 = 134).
-    if (g_dev && ![g_dev supportsBCTextureCompression]) {
+    if (gl_bc_fallback_required()) {
         uint32_t nvn_fmt = 0; int block_bytes = 0, out_fmt = -1;
         if (gl_bc_unpack_info(f, &nvn_fmt, &block_bytes, &out_fmt)) {
             GLOG("immutable storage fallback: %s -> %s", g_fmt[f].name, g_fmt[out_fmt].name);
@@ -3374,7 +3382,7 @@ static void compressed_impl(const compressed_args *a) {
         if (f < 0) { RED1("glCompressedTex%sImage%dD format %#x not mapped", sub, a->dims, a->format); return; }
         int source_fmt = f, bc_block_bytes = 0, bc_out_fmt = -1;
         uint32_t bc_nvn_fmt = 0;
-        int bc_fallback = g_dev && ![g_dev supportsBCTextureCompression] &&
+        int bc_fallback = gl_bc_fallback_required() &&
                           gl_bc_unpack_info(source_fmt, &bc_nvn_fmt, &bc_block_bytes, &bc_out_fmt);
         if (bc_fallback) f = bc_out_fmt;
         else if (g_fmt[f].kind != K_BLOCK) { gl_error(GL_INVALID_ENUM); return; }
