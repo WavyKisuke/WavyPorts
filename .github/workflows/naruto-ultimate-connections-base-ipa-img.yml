@@ -153,9 +153,11 @@ jobs:
           root = Path(os.environ["RUNNER_TEMP"]) / "naruto-input"
           root.mkdir(parents=True, exist_ok=True)
           free = shutil.disk_usage(root).free
-          required = max(int(total * 2.5) + 20 * 1024**3, 30 * 1024**3)
-          print(f"Base package: {total/1024**3:.2f} GiB; free: {free/1024**3:.2f} GiB; conservative required: {required/1024**3:.2f} GiB")
-          if free < required: raise SystemExit("Not enough disk headroom for the base package, extracted RomFS IMG, shaders, IPA and safety reserve.")
+          required = max(int(total * 1.5) + 8 * 1024**3, 24 * 1024**3)
+          print(f"Base package: {total/1024**3:.2f} GiB; free: {free/1024**3:.2f} GiB; required working headroom: {required/1024**3:.2f} GiB")
+          if free < required:
+              raise SystemExit("Not enough disk headroom for the base package and build intermediates; reclaim runner space or use a larger runner.")
+          print("Disk preflight passed; the build removes the merged base NSP after extraction to recover space.")
           suffix = Path(chosen[0]["name"]).suffix.lower() if mode == "single" else ".nsp"
           target = root / ("Naruto-base-v0" + suffix)
           with target.open("wb") as out:
