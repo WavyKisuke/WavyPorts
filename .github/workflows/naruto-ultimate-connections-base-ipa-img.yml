@@ -16,6 +16,7 @@ jobs:
       PYTHONUNBUFFERED: "1"
       DM_NO_BC_ASTC: "all"
       DMSH_TARGETS: "ios"
+      DM_NVN_GL_CAPTURE: "1"
     steps:
       - name: Checkout
         uses: actions/checkout@v4
