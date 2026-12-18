@@ -3347,54 +3347,98 @@ static void compressed_impl(const compressed_args *a) {
         int arr = target == GL_TEXTURE_2D_ARRAY, cube = target >= GL_TEXTURE_CUBE_MAP_POSITIVE_X && target <= GL_TEXTURE_CUBE_MAP_NEGATIVE_Z;
         if (a->dims == 3 && !arr) { RED1("glCompressedTex%sImage3D target %#x not implemented (2D arrays only)", sub, target); return; }
         if (a->dims == 2 && target != GL_TEXTURE_2D && !cube) { gl_error(GL_INVALID_ENUM); return; }
-        int face = cube ? (int)(target - GL_TEXTURE_CUBE_MAP_POSITIVE_X) : 0;   // the pending level's face (an array keeps all its layers in face 0)
+        int face = cube ? (int)(target - GL_TEXTURE_CUBE_MAP_POSITIVE_X) : 0;
         if (a->level < 0 || a->level >= MAXLV || a->w < 0 || a->h < 0 || a->d < 0 || a->size < 0 || a->border ||
             (uint32_t)a->w > (16384u >> a->level) || (uint32_t)a->h > (16384u >> a->level) || a->d > 2048) { gl_error(GL_INVALID_VALUE); return; }
         int cv, f = fmt_pick(a->format, 0, 0, &cv);
         if (f < 0) { RED1("glCompressedTex%sImage%dD format %#x not mapped", sub, a->dims, a->format); return; }
-        if (g_fmt[f].kind != K_BLOCK) { gl_error(GL_INVALID_ENUM); return; }   // not a compressed format
-        size_t pitch = fmt_pitch(f, a->w), rows = fmt_rows(f, a->h);
+        int source_fmt = f, bc_block_bytes = 0, bc_out_fmt = -1;
+        uint32_t bc_nvn_fmt = 0;
+        int bc_fallback = g_dev && ![g_dev supportsBCTextureCompression] &&
+                          gl_bc_unpack_info(source_fmt, &bc_nvn_fmt, &bc_block_bytes, &bc_out_fmt);
+        if (bc_fallback) f = bc_out_fmt;
+        else if (g_fmt[f].kind != K_BLOCK) { gl_error(GL_INVALID_ENUM); return; }
+
+        size_t source_pitch = bc_fallback ? (size_t)((a->w + 3) / 4) * (size_t)bc_block_bytes : fmt_pitch(f, a->w);
+        size_t source_rows = bc_fallback ? (size_t)((a->h + 3) / 4) : fmt_rows(f, a->h);
+        if (source_rows && source_pitch > SIZE_MAX / source_rows) { gl_error(GL_INVALID_VALUE); return; }
+        size_t source_layer = source_pitch * source_rows;
+        size_t pitch = bc_fallback ? fmt_pitch(f, a->w) : source_pitch;
+        size_t rows = bc_fallback ? (size_t)a->h : source_rows;
         if (rows && pitch > SIZE_MAX / rows) { gl_error(GL_INVALID_VALUE); return; }
         size_t layer = pitch * rows;
-        if (a->d && layer > SIZE_MAX / (uint32_t)a->d) { gl_error(GL_INVALID_VALUE); return; }
-        // the byte count must match the data given; an allocation with no data has no bytes to count, whatever size it names
-        if ((a->data || S.unpack_buf.obj) && layer * a->d != (size_t)a->size) { gl_error(GL_INVALID_VALUE); return; }
+        if (a->d && source_layer > SIZE_MAX / (uint32_t)a->d) { gl_error(GL_INVALID_VALUE); return; }
+        if ((a->data || S.unpack_buf.obj) && source_layer * (size_t)a->d != (size_t)a->size) { gl_error(GL_INVALID_VALUE); return; }
         const void *data = a->data;
         if (S.unpack_buf.obj && !unpack_resolve(a->data, (size_t)a->size, &data)) return;
         if (!a->dsa) t = bound_tex(target);
         if (!t) { gl_error(GL_INVALID_OPERATION); return; }
+
         if (!a->sub) {
             if (t->slevels) { gl_error(GL_INVALID_OPERATION); return; }
-            // All levels in a complete array have the same layer count.
             if (a->level && (t->made || t->defined) && (t->d != (uint32_t)a->d || t->fmt != f ||
                 umax(1, t->w >> a->level) != (uint32_t)a->w || umax(1, t->h >> a->level) != (uint32_t)a->h)) { gl_error(GL_INVALID_OPERATION); return; }
             void *copy = NULL;
-            if (data && a->size) { copy = zalloc((size_t)a->size); memcpy(copy, data, (size_t)a->size); }
+            if (data && a->size) {
+                if (bc_fallback) {
+                    copy = zalloc(layer * (size_t)a->d);
+                    for (GLsizei k = 0; k < a->d; k++) {
+                        void *decoded = gl_bc_unpack_pixels((const uint8_t *)data + (size_t)k * source_layer, a->w, a->h,
+                                                             bc_nvn_fmt, bc_block_bytes, source_fmt, f, &pitch);
+                        if (!decoded) { free(copy); RED1("BC texture decode failed for %dx%d %s", a->w, a->h, g_fmt[source_fmt].name); return; }
+                        memcpy((uint8_t *)copy + (size_t)k * layer, decoded, layer);
+                        free(decoded);
+                    }
+                } else {
+                    copy = zalloc((size_t)a->size);
+                    memcpy(copy, data, (size_t)a->size);
+                }
+            }
             tex_image(t, target, a->level, a->format, f, a->w, a->h, a->d, copy, pitch);
             return;
         }
+
         level_t *l = &t->pend[face][a->level];
-        int have = t->slevels ? a->level < t->slevels : (t->defined >> a->level & 1) || l->w || (t->made && a->level < t->levels);   // a cube face may be given before the others
+        int have = t->slevels ? a->level < t->slevels : (t->defined >> a->level & 1) || l->w || (t->made && a->level < t->levels);
         if (t->fmt != f || !have) { gl_error(GL_INVALID_OPERATION); return; }
         uint32_t w = umax(1, t->w >> a->level), h = umax(1, t->h >> a->level);
         if (a->x < 0 || a->y < 0 || a->z < 0 || (uint64_t)a->x + a->w > w || (uint64_t)a->y + a->h > h || (uint64_t)a->z + a->d > (arr ? t->d : 1)) { gl_error(GL_INVALID_VALUE); return; }
-        const fmt_t *m = &g_fmt[f];
+        const fmt_t *m = &g_fmt[source_fmt];
         if (a->x % m->bw || a->y % m->bh || (a->w % m->bw && a->x + a->w != w) || (a->h % m->bh && a->y + a->h != h)) { gl_error(GL_INVALID_OPERATION); return; }
         if (!a->w || !a->h || !a->d) return;
         if (!data) { gl_error(GL_INVALID_VALUE); return; }
-        // Before the Metal texture is made, the bytes go into the level's pending copy: making it here would fix its level count at the levels given so far, and a
-        // level given afterwards (allocate and fill level 0, then level 1, ...) would be dropped. glTexStorage storage has all its levels: made now
+
+        if (bc_fallback) {
+            for (GLsizei k = 0; k < a->d; k++) {
+                void *decoded = gl_bc_unpack_pixels((const uint8_t *)data + (size_t)k * source_layer, a->w, a->h,
+                                                     bc_nvn_fmt, bc_block_bytes, source_fmt, f, &pitch);
+                if (!decoded) { RED1("BC subtexture decode failed for %dx%d %s", a->w, a->h, g_fmt[source_fmt].name); return; }
+                if (!t->made && !t->slevels && l->data && l->w == w && l->h == h) {
+                    size_t ll = l->pitch * l->h;
+                    for (GLsizei y = 0; y < a->h; y++)
+                        memcpy((uint8_t *)l->data + (size_t)(a->z + k) * ll + (size_t)(a->y + y) * l->pitch + (size_t)a->x * m->bytes,
+                               (uint8_t *)decoded + (size_t)y * pitch, (size_t)a->w * m->bytes);
+                } else {
+                    if (!t->made && !tex_make(t, 0)) { free(decoded); return; }
+                    if (!t->tex || a->level >= t->levels) { free(decoded); gl_error(GL_INVALID_OPERATION); return; }
+                    tex_write(t, arr ? a->z + k : face, a->level, a->x, a->y, 0, a->w, a->h, decoded, pitch);
+                }
+                free(decoded);
+            }
+            return;
+        }
+
         if (!t->made && !t->slevels && l->w == w && l->h == h) {
             if (!l->data) l->data = zalloc(l->size);
             size_t ll = l->pitch * fmt_rows(f, h), off = (size_t)(a->y / m->bh) * l->pitch + (size_t)(a->x / m->bw) * m->bytes;
-            for (GLsizei k = 0; k < a->d; k++) for (size_t r = 0; r < rows; r++)
-                memcpy((uint8_t *)l->data + (size_t)(a->z + k) * ll + off + r * l->pitch, (const uint8_t *)data + k * layer + r * pitch, pitch);
+            for (GLsizei k = 0; k < a->d; k++) for (size_t r = 0; r < source_rows; r++)
+                memcpy((uint8_t *)l->data + (size_t)(a->z + k) * ll + off + r * l->pitch, (const uint8_t *)data + (size_t)k * source_layer + r * source_pitch, source_pitch);
             return;
         }
         if (!t->made && !tex_make(t, 0)) return;
         if (!t->tex || a->level >= t->levels) { gl_error(GL_INVALID_OPERATION); return; }
         for (GLsizei k = 0; k < a->d; k++)
-            tex_write(t, arr ? a->z + k : face, a->level, a->x, a->y, 0, a->w, a->h, (const uint8_t *)data + k * layer, pitch);
+            tex_write(t, arr ? a->z + k : face, a->level, a->x, a->y, 0, a->w, a->h, (const uint8_t *)data + (size_t)k * source_layer, source_pitch);
     }
 }
 static void compressed_call(compressed_args a) { ((void (*)(const compressed_args *))(const void *)compressed_impl_bs)(&a); }
