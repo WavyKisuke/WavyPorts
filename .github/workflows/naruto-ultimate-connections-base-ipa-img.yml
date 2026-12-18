@@ -195,6 +195,103 @@ jobs:
           IPA="$RUNNER_TEMP/naruto-output/Naruto-Ultimate-Ninja-Storm-Connections-base-v0.ipa"
           if [ ! -s "$IPA" ]; then echo "::error::IPA not found"; exit 1; fi
           unzip -t "$IPA" | tail -3
+          echo "Checking the packaged OpenGL shader table and Metal library..."
+          unzip -Z1 "$IPA" | grep -E '(^|/)msl/gl/gl_shaders\\.(tsv|metallib)
+          ls -lh "$IPA" "$RUNNER_TEMP/naruto-output/RomFS.img" 2>/dev/null || true
+          df -h "$RUNNER_TEMP"
+      - name: Upload base IPA
+        if: always() && steps.ipa.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: Naruto-Ultimate-Ninja-Storm-Connections-base-v0-IPA
+          path: ${{ runner.temp }}/naruto-output/Naruto-Ultimate-Ninja-Storm-Connections-base-v0.ipa
+          if-no-files-found: warn
+          compression-level: 0
+          retention-days: 7
+      - name: Upload matching RomFS IMG
+        if: always() && steps.img.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: Naruto-Ultimate-Ninja-Storm-Connections-base-v0-RomFS-IMG
+          path: ${{ runner.temp }}/naruto-output/RomFS.img
+          if-no-files-found: warn
+          compression-level: 0
+          retention-days: 7
+      - name: Report incomplete outputs after uploads
+        if: always() && (steps.build.outcome != 'success' || steps.ipa.outcome != 'success' || steps.img.outcome != 'success')
+        run: |
+          echo "::error::Naruto base IPA/IMG build or verification was incomplete; any valid outputs were uploaded."
+          exit 1
+      - name: Clean temporary inputs
+        if: always()
+        run: |
+          rm -rf "$RUNNER_TEMP/naruto-input" "$RUNNER_TEMP/naruto-venv" "$RUNNER_TEMP/naruto-build"
+          df -h "$RUNNER_TEMP"
+
+          unzip -Z1 "$IPA" | grep -Eq '(^|/)msl/gl/gl_shaders.tsv
+          ls -lh "$IPA" "$RUNNER_TEMP/naruto-output/RomFS.img" 2>/dev/null || true
+          df -h "$RUNNER_TEMP"
+      - name: Upload base IPA
+        if: always() && steps.ipa.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: Naruto-Ultimate-Ninja-Storm-Connections-base-v0-IPA
+          path: ${{ runner.temp }}/naruto-output/Naruto-Ultimate-Ninja-Storm-Connections-base-v0.ipa
+          if-no-files-found: warn
+          compression-level: 0
+          retention-days: 7
+      - name: Upload matching RomFS IMG
+        if: always() && steps.img.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: Naruto-Ultimate-Ninja-Storm-Connections-base-v0-RomFS-IMG
+          path: ${{ runner.temp }}/naruto-output/RomFS.img
+          if-no-files-found: warn
+          compression-level: 0
+          retention-days: 7
+      - name: Report incomplete outputs after uploads
+        if: always() && (steps.build.outcome != 'success' || steps.ipa.outcome != 'success' || steps.img.outcome != 'success')
+        run: |
+          echo "::error::Naruto base IPA/IMG build or verification was incomplete; any valid outputs were uploaded."
+          exit 1
+      - name: Clean temporary inputs
+        if: always()
+        run: |
+          rm -rf "$RUNNER_TEMP/naruto-input" "$RUNNER_TEMP/naruto-venv" "$RUNNER_TEMP/naruto-build"
+          df -h "$RUNNER_TEMP"
+ || { echo "::error::IPA is missing msl/gl/gl_shaders.tsv"; exit 1; }
+          unzip -Z1 "$IPA" | grep -Eq '(^|/)msl/gl/gl_shaders.metallib
+          ls -lh "$IPA" "$RUNNER_TEMP/naruto-output/RomFS.img" 2>/dev/null || true
+          df -h "$RUNNER_TEMP"
+      - name: Upload base IPA
+        if: always() && steps.ipa.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: Naruto-Ultimate-Ninja-Storm-Connections-base-v0-IPA
+          path: ${{ runner.temp }}/naruto-output/Naruto-Ultimate-Ninja-Storm-Connections-base-v0.ipa
+          if-no-files-found: warn
+          compression-level: 0
+          retention-days: 7
+      - name: Upload matching RomFS IMG
+        if: always() && steps.img.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: Naruto-Ultimate-Ninja-Storm-Connections-base-v0-RomFS-IMG
+          path: ${{ runner.temp }}/naruto-output/RomFS.img
+          if-no-files-found: warn
+          compression-level: 0
+          retention-days: 7
+      - name: Report incomplete outputs after uploads
+        if: always() && (steps.build.outcome != 'success' || steps.ipa.outcome != 'success' || steps.img.outcome != 'success')
+        run: |
+          echo "::error::Naruto base IPA/IMG build or verification was incomplete; any valid outputs were uploaded."
+          exit 1
+      - name: Clean temporary inputs
+        if: always()
+        run: |
+          rm -rf "$RUNNER_TEMP/naruto-input" "$RUNNER_TEMP/naruto-venv" "$RUNNER_TEMP/naruto-build"
+          df -h "$RUNNER_TEMP"
+ || { echo "::error::IPA is missing msl/gl/gl_shaders.metallib"; exit 1; }
           shasum -a 256 "$IPA"
           ls -lh "$IPA" "$RUNNER_TEMP/naruto-output/RomFS.img" 2>/dev/null || true
           df -h "$RUNNER_TEMP"
