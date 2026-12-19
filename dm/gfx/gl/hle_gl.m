@@ -21,6 +21,7 @@
 #include "../../host/hle.h"
 #include "../nvn/nvn_mtl.h"
 #include "../nvn/host_msl.h"
+#include "../tex/nvn_bcdec.h"
 #include "gl_aliases.h"
 #import <Metal/Metal.h>
 #include <CommonCrypto/CommonDigest.h>
@@ -834,6 +835,33 @@ static int fmt_pick(GLint ifmt, GLenum format, GLenum type, int *cv) {
 }
 static size_t fmt_pitch(int f, uint32_t w) { const fmt_t *m = &g_fmt[f]; return (size_t)((w + m->bw - 1) / m->bw) * m->bytes; }
 static size_t fmt_rows(int f, uint32_t h) { const fmt_t *m = &g_fmt[f]; return (h + m->bh - 1) / m->bh; }
+
+/* Decode BC uploads before creating Metal textures on GPUs without native BC support. */
+static int gl_bc_fallback(int f, uint32_t *nvn) {
+    switch (f) {
+    case F_BC1_RGB: *nvn = 0x41; return F_RGBA8; case F_BC1: *nvn = 0x42; return F_RGBA8;
+    case F_BC2: *nvn = 0x43; return F_RGBA8; case F_BC3: *nvn = 0x44; return F_RGBA8;
+    case F_BC1_SRGB: *nvn = 0x45; return F_SRGBA8; case F_BC2_SRGB: *nvn = 0x47; return F_SRGBA8;
+    case F_BC3_SRGB: *nvn = 0x48; return F_SRGBA8; case F_BC4: *nvn = 0x49; return F_R8;
+    case F_BC4S: *nvn = 0x4a; return F_R8; case F_BC5: *nvn = 0x4b; return F_RG8;
+    case F_BC5S: *nvn = 0x4c; return F_RG8; case F_BC7: *nvn = 0x4d; return F_RGBA8;
+    case F_BC7_SRGB: *nvn = 0x4e; return F_SRGBA8; case F_BC6S: *nvn = 0x4f; return F_RGBA16F;
+    case F_BC6U: *nvn = 0x50; return F_RGBA16F; default: return f;
+    }
+}
+static void *gl_bc_decode_image(int old_fmt, uint32_t w, uint32_t h, const void *src, size_t src_pitch,
+                                int *new_fmt, size_t *dst_pitch) {
+    uint32_t nvn = 0; int f = gl_bc_fallback(old_fmt, &nvn);
+    if (f == old_fmt) return NULL;
+    size_t pitch = (size_t)w * g_fmt[f].bytes;
+    if (h && pitch > SIZE_MAX / h) return NULL;
+    uint8_t *dst = malloc(pitch * h);
+    if (!dst) return NULL;
+    if (nvn_bc_decode(nvn, src, src_pitch, w, h, dst, pitch)) { free(dst); return NULL; }
+    if (old_fmt == F_BC1_RGB)
+        for (uint32_t y = 0; y < h; y++) for (uint32_t x = 0; x < w; x++) dst[(size_t)y * pitch + (size_t)x * 4 + 3] = 255;
+    *new_fmt = f; *dst_pitch = pitch; return dst;
+}
 
 static GLenum convert_pixel(int f, GLenum format, GLenum type, const void *data, uint8_t *out);
 
@@ -3061,6 +3089,16 @@ static void teximg_impl(const teximg_args *a) {
         size_t pitch; void *conv;
         if (a->compressed) conv = pixels_convert(src, a->w, a->h, 0, 0, f, CV_COPY, &pitch);
         else conv = pixels_convert(cv == CV_NONE ? NULL : src, a->w, a->h, a->format, a->type, f, cv, &pitch);
+        if (a->compressed) {
+            uint32_t ignored_nvn = 0; int fallback = gl_bc_fallback(f, &ignored_nvn);
+            if (fallback != f) {
+                if (conv) { size_t dp = 0; void *decoded = gl_bc_decode_image(f, (uint32_t)a->w, (uint32_t)a->h, conv, pitch, &fallback, &dp);
+                    if (!decoded) { free(conv); RED1("BC texture decode failed for %s (%dx%d)", g_fmt[f].name, a->w, a->h); return; }
+                    free(conv); conv = decoded; pitch = dp;
+                }
+                f = fallback;
+            }
+        }
         tex_t *t = a->dsa ? tex_of(a->tex_name) : tex_image_bound(a->target);
         tex_image(t, a->target, a->level, a->ifmt, f, a->w, a->h, 1, src || a->compressed ? conv : (free(conv), (void *)NULL), pitch);
     }
@@ -3113,6 +3151,7 @@ static int tex_unsized_ifmt(GLenum ifmt) {
 }
 static void tex_storage_set(tex_t *t, GLsizei levels, GLenum ifmt, int f, GLsizei w, GLsizei h, GLsizei d) {
     if (t->made || t->defined) tex_drop(t);
+    uint32_t ignored_nvn = 0; f = gl_bc_fallback(f, &ignored_nvn);
     t->fmt = f; t->ifmt = ifmt; t->w = w; t->h = h; t->d = d; t->slevels = levels; t->smp_dirty = 1;
 }
 static void tex_storage(GLenum target, GLsizei levels, GLenum ifmt, GLsizei w, GLsizei h, GLsizei d) {
@@ -3301,6 +3340,7 @@ static void compressed_impl(const compressed_args *a) {
         int cv, f = fmt_pick(a->format, 0, 0, &cv);
         if (f < 0) { RED1("glCompressedTex%sImage%dD format %#x not mapped", sub, a->dims, a->format); return; }
         if (g_fmt[f].kind != K_BLOCK) { gl_error(GL_INVALID_ENUM); return; }   // not a compressed format
+        int compressed_fmt = f; uint32_t ignored_nvn = 0; int fallback_fmt = gl_bc_fallback(f, &ignored_nvn);
         size_t pitch = fmt_pitch(f, a->w), rows = fmt_rows(f, a->h);
         if (rows && pitch > SIZE_MAX / rows) { gl_error(GL_INVALID_VALUE); return; }
         size_t layer = pitch * rows;
@@ -3309,6 +3349,24 @@ static void compressed_impl(const compressed_args *a) {
         if ((a->data || S.unpack_buf.obj) && layer * a->d != (size_t)a->size) { gl_error(GL_INVALID_VALUE); return; }
         const void *data = a->data;
         if (S.unpack_buf.obj && !unpack_resolve(a->data, (size_t)a->size, &data)) return;
+        if (fallback_fmt != compressed_fmt && data) {
+            size_t dp = (size_t)a->w * g_fmt[fallback_fmt].bytes;
+            if (a->h && dp > SIZE_MAX / (size_t)a->h) { gl_error(GL_INVALID_VALUE); return; }
+            size_t dl = dp * (size_t)a->h;
+            if (a->d && dl > SIZE_MAX / (size_t)a->d) { gl_error(GL_INVALID_VALUE); return; }
+            uint8_t *decoded = malloc(dl * (size_t)a->d);
+            if (!decoded) { gl_error(GL_OUT_OF_MEMORY); return; }
+            int ok = 1;
+            for (GLsizei k = 0; k < a->d; k++) {
+                int df = compressed_fmt; size_t row = 0;
+                void *one = gl_bc_decode_image(compressed_fmt, (uint32_t)a->w, (uint32_t)a->h,
+                    (const uint8_t *)data + (size_t)k * layer, pitch, &df, &row);
+                if (!one || df != fallback_fmt || row != dp) { free(one); ok = 0; break; }
+                memcpy(decoded + (size_t)k * dl, one, dl); free(one);
+            }
+            if (!ok) { free(decoded); RED1("BC texture decode failed for format %#x (%dx%dx%d)", a->format, a->w, a->h, a->d); return; }
+            data = decoded; f = fallback_fmt; pitch = dp; rows = (size_t)a->h; layer = dl;
+        } else if (fallback_fmt != compressed_fmt) { f = fallback_fmt; pitch = (size_t)a->w * g_fmt[f].bytes; rows = (size_t)a->h; layer = pitch * rows; }
         if (!a->dsa) t = bound_tex(target);
         if (!t) { gl_error(GL_INVALID_OPERATION); return; }
         if (!a->sub) {
@@ -3317,7 +3375,8 @@ static void compressed_impl(const compressed_args *a) {
             if (a->level && (t->made || t->defined) && (t->d != (uint32_t)a->d || t->fmt != f ||
                 umax(1, t->w >> a->level) != (uint32_t)a->w || umax(1, t->h >> a->level) != (uint32_t)a->h)) { gl_error(GL_INVALID_OPERATION); return; }
             void *copy = NULL;
-            if (data && a->size) { copy = zalloc((size_t)a->size); memcpy(copy, data, (size_t)a->size); }
+            if (data && a->size) { size_t n = layer * (size_t)a->d; copy = zalloc(n); memcpy(copy, data, n); }
+            if (fallback_fmt != compressed_fmt && data != a->data && !S.unpack_buf.obj) free((void *)data);
             tex_image(t, target, a->level, a->format, f, a->w, a->h, a->d, copy, pitch);
             return;
         }
@@ -3337,12 +3396,14 @@ static void compressed_impl(const compressed_args *a) {
             size_t ll = l->pitch * fmt_rows(f, h), off = (size_t)(a->y / m->bh) * l->pitch + (size_t)(a->x / m->bw) * m->bytes;
             for (GLsizei k = 0; k < a->d; k++) for (size_t r = 0; r < rows; r++)
                 memcpy((uint8_t *)l->data + (size_t)(a->z + k) * ll + off + r * l->pitch, (const uint8_t *)data + k * layer + r * pitch, pitch);
+            if (fallback_fmt != compressed_fmt && data != a->data && !S.unpack_buf.obj) free((void *)data);
             return;
         }
         if (!t->made && !tex_make(t, 0)) return;
         if (!t->tex || a->level >= t->levels) { gl_error(GL_INVALID_OPERATION); return; }
         for (GLsizei k = 0; k < a->d; k++)
             tex_write(t, arr ? a->z + k : face, a->level, a->x, a->y, 0, a->w, a->h, (const uint8_t *)data + k * layer, pitch);
+        if (fallback_fmt != compressed_fmt && data != a->data && !S.unpack_buf.obj) free((void *)data);
     }
 }
 static void compressed_call(compressed_args a) { ((void (*)(const compressed_args *))(const void *)compressed_impl_bs)(&a); }
