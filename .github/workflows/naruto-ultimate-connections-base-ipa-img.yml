@@ -53,7 +53,7 @@ jobs:
       - name: Install dependencies
         run: |
           set -euo pipefail
-          brew install python@3.12 xcodegen zstd glslang
+          brew install python@3.12 xcodegen zstd glslang actionlint
           BASE_PY="$(brew --prefix python@3.12)/bin/python3.12"
           "$BASE_PY" -m venv "$RUNNER_TEMP/naruto-venv"
           PY="$RUNNER_TEMP/naruto-venv/bin/python"
@@ -64,6 +64,11 @@ jobs:
           rm -rf "$HOME/Library/Caches/Homebrew" "$HOME/Library/Caches/pip"
           echo "PYTHON_BIN=$PY" >> "$GITHUB_ENV"
           df -h "$RUNNER_TEMP"
+      - name: Validate workflow and Python staging scripts
+        run: |
+          set -euo pipefail
+          actionlint .github/workflows/naruto-ultimate-connections-base-ipa-img.yml
+          "$PYTHON_BIN" -m py_compile scripts/stage_naruto_drive_inputs.py scripts/build_ipa_from_nsp.py
       - name: Write PROD_KEYS from Actions secret
         env:
           PROD_KEYS: ${{ secrets.PROD_KEYS }}
