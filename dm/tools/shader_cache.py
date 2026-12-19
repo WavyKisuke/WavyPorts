@@ -13,6 +13,7 @@
 # Not part of the translation chain: it decides no output (dmsh_chain.py), like dmsh_mtlcache.py.
 import contextlib, fcntl, hashlib, json, multiprocessing, os, re, shutil, sqlite3, sys, tarfile, threading, time
 from pathlib import Path
+from typing import Any
 
 _TOOLS = str(Path(__file__).resolve().parent)
 if _TOOLS not in sys.path: sys.path.insert(0, _TOOLS)
