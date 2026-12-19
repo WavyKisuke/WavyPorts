@@ -4563,6 +4563,17 @@ def _main(args, cleanup):
     aoc = stage_external_dlc(work, aoc_dir) if aoc_dir is not None else extract_aoc(nx, keys, repo, work, app, fam, logs)
     dlc_roms = sorted(p for p in aoc.iterdir() if not p.name.startswith('._') and (p.is_dir() or p.suffix.lower() == '.img')) if aoc else []
     base = next((dirs[v] for v in versions if picks[v][1] is None), dirs[versions[0]])   # the folder the base game was extracted to alone
+    # All base/update versions and DLC have now been extracted. The build uses the
+    # extracted images from here onward, so release the large source packages before
+    # shader translation and IPA staging (important for multi-package games on CI).
+    if os.environ.get('DM_DELETE_PACKAGES_AFTER_EXTRACTION') == '1':
+        reclaimed = 0
+        for package in sorted(nsp_dir.iterdir()):
+            if package.is_file() and package.suffix.lower() in ('.nsp', '.nsz'):
+                reclaimed += package.stat().st_size
+                package.unlink()
+        if reclaimed:
+            say(f'reclaimed {reclaimed / 2**30:.2f} GiB: removed extracted base, update and DLC packages before shader compilation')
     # the app name comes from the packed version's control data, else the base's, and the bundle ID from the title ID; a setting / the command line overrides them
     app_name = extracted_app_name(args.app_name, APP_NAME, game, base, g.get('name') if (dump or existing) else '')   # a dump, NUP or existing build may have no NACP
     if not app_name and not (mac and not mac_pack):
