@@ -1,6 +1,11 @@
 name: Naruto Ultimate Ninja Storm Connections - Base IPA + RomFS IMG
 on:
   workflow_dispatch:
+    inputs:
+      update_drive_folder_id:
+        description: "Google Drive folder ID containing the 100 split Naruto update parts (shared with GOOGLE_SERVICE_ACCOUNT_JSON)"
+        required: true
+        type: string
 permissions:
   contents: read
 concurrency:
@@ -69,112 +74,14 @@ jobs:
           printf '%s' "$PROD_KEYS" > "$RUNNER_TEMP/naruto-input/prod.keys"
           chmod 600 "$RUNNER_TEMP/naruto-input/prod.keys"
           echo "PROD_KEYS_FILE=$RUNNER_TEMP/naruto-input/prod.keys" >> "$GITHUB_ENV"
-      - name: Download and merge base-game parts
-        timeout-minutes: 120
+      - name: Download base, update and DLC packages
+        timeout-minutes: 150
         env:
           GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
+          NARUTO_UPDATE_DRIVE_FOLDER_ID: ${{ inputs.update_drive_folder_id }}
         run: |
           set -euo pipefail
-          "$PYTHON_BIN" - <<'PY'
-          import json, os, re, shutil
-          from pathlib import Path
-          from google.oauth2 import service_account
-          from googleapiclient.discovery import build
-          from googleapiclient.http import MediaIoBaseDownload
-          raw = os.environ.get("GOOGLE_SERVICE_ACCOUNT_JSON", "").strip()
-          if not raw:
-              raise SystemExit("Missing GOOGLE_SERVICE_ACCOUNT_JSON Actions secret")
-          creds = service_account.Credentials.from_service_account_info(json.loads(raw), scopes=["https://www.googleapis.com/auth/drive.readonly"])
-          drive = build("drive", "v3", credentials=creds, cache_discovery=False)
-          folder = os.environ["GOOGLE_DRIVE_FOLDER_ID"]
-          items, token = [], None
-          while True:
-              page = drive.files().list(q=f"'{folder}' in parents and trashed = false", pageSize=1000, pageToken=token, fields="nextPageToken,files(id,name,size,mimeType,md5Checksum)", supportsAllDrives=True, includeItemsFromAllDrives=True).execute(num_retries=5)
-              items.extend(page.get("files", []))
-              token = page.get("nextPageToken")
-              if not token: break
-          single, groups = [], {}
-          inventory = []
-          for item in items:
-              name = item.get("name", "").strip()
-              low = name.lower()
-              inventory.append({"name": name, "size": item.get("size"), "mimeType": item.get("mimeType")})
-              if item.get("mimeType") == "application/vnd.google-apps.folder":
-                  continue
-              if any(w in low for w in ("update", "dlc", "patch")):
-                  continue
-              # Accept both "Naruto.part001" and the uploaded "Naruto_001.part" format.
-              m = re.fullmatch(r"(.+?)[._ -](\d{3,})\.part", name, re.I)
-              if not m:
-                  m = re.fullmatch(r"(.+?)[._ -]part[._ -]?(\d+)(?:\.(?:nsp|nsz|bin|[0-9]+))?", name, re.I)
-              if not m:
-                  m = re.fullmatch(r"(.+?\.(?:nsp|nsz))[._-](\d{3,})", name, re.I)
-              if not m:
-                  m = re.fullmatch(r"(.+?)[._-](\d{3,})", name, re.I)
-              if m:
-                  key, number = m.group(1).strip(" ._-"), int(m.group(2))
-                  bucket = groups.setdefault(key, {})
-                  if number in bucket:
-                      previous = bucket[number]
-                      same_content = (
-                          previous.get("size") == item.get("size")
-                          and previous.get("md5Checksum")
-                          and previous.get("md5Checksum") == item.get("md5Checksum")
-                      )
-                      if same_content:
-                          print(f"Skipping identical duplicate Drive entry for part {number}: {name}", flush=True)
-                          continue
-                      raise SystemExit(
-                          f"Conflicting duplicate base part {number}: "
-                          f"{previous['name']} (md5={previous.get('md5Checksum')}) and "
-                          f"{name} (md5={item.get('md5Checksum')})"
-                      )
-                  bucket[number] = item
-                  continue
-              if low.endswith((".nsp", ".nsz")):
-                  single.append(item)
-          if len(single) == 1 and not groups:
-              chosen, mode = single, "single"
-          elif not single and len(groups) == 1:
-              group = next(iter(groups.values()))
-              nums = sorted(group)
-              first = nums[0] if nums else 1
-              if first not in (0, 1) or nums != list(range(first, first + len(nums))):
-                  raise SystemExit(f"Base parts are not consecutive from 0 or 1; found part numbers {nums}")
-              chosen, mode = [group[n] for n in nums], "parts"
-          else:
-              raise SystemExit("Could not identify exactly one base NSP/NSZ or one numbered part group. Folder inventory: " + json.dumps({"packages":[x["name"] for x in single],"part_groups":{k:sorted(v) for k,v in groups.items()},"files":inventory}, ensure_ascii=False))
-          sizes = [int(x.get("size") or 0) for x in chosen]
-          if any(x <= 0 for x in sizes): raise SystemExit("Drive did not report valid sizes for all base files.")
-          total = sum(sizes)
-          root = Path(os.environ["RUNNER_TEMP"]) / "naruto-input"
-          root.mkdir(parents=True, exist_ok=True)
-          free = shutil.disk_usage(root).free
-          # The NSP is downloaded once, then removed before IPA packaging. Reserve roughly
-          # 2x the input size for extraction/build intermediates plus an 8 GiB safety margin.
-          # The previous 2.5x + 20 GiB rule rejected this runner despite 41.88 GiB being free.
-          required = max(int(total * 2.0) + 8 * 1024**3, 30 * 1024**3)
-          print(f"Base package: {total/1024**3:.2f} GiB; free: {free/1024**3:.2f} GiB; required with safety reserve: {required/1024**3:.2f} GiB")
-          if free < required: raise SystemExit("Not enough disk headroom for the base package, extracted RomFS IMG, shaders, IPA and safety reserve.")
-          suffix = Path(chosen[0]["name"]).suffix.lower() if mode == "single" else ".nsp"
-          target = root / ("Naruto-base-v0" + suffix)
-          with target.open("wb") as out:
-              for index, item in enumerate(chosen):
-                  start = out.tell()
-                  request = drive.files().get_media(fileId=item["id"], supportsAllDrives=True)
-                  dl = MediaIoBaseDownload(out, request, chunksize=16*1024*1024)
-                  done = False
-                  while not done:
-                      status, done = dl.next_chunk(num_retries=5)
-                      if status: print(f"{item['name']}: {int(status.progress()*100)}%", flush=True)
-                  got = out.tell() - start
-                  if got != sizes[index]: raise SystemExit(f"Size mismatch for {item['name']}: {got} != {sizes[index]}")
-          with target.open("rb") as f: magic = f.read(4)
-          expected_magic = b"NSZ0" if suffix == ".nsz" else b"PFS0"
-          if magic != expected_magic: raise SystemExit(f"Unexpected base package header: {magic!r}")
-          print(f"Verified base game file: {target.name}, {target.stat().st_size} bytes")
-          print("Update and DLC were excluded.")
-          PY
+          "$PYTHON_BIN" scripts/stage_naruto_drive_inputs.py
       - name: Write A14 no-BC runtime settings
         run: |
           printf '%s\n' 'DM_NO_BC_ASTC=0' 'DM_NO_BC_CPU=bc1-3' 'DM_NVN_BC_ALIAS=1' > "$RUNNER_TEMP/naruto-env.txt"
@@ -182,16 +89,16 @@ jobs:
         id: build
         continue-on-error: true
         env:
-          DM_DELETE_BASE_PACKAGE_BEFORE_IPA: "1"
+          DM_DELETE_PACKAGES_BEFORE_IPA: "1"
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/naruto-build" "$RUNNER_TEMP/naruto-output"
           "$PYTHON_BIN" scripts/build_ipa_from_nsp.py "$RUNNER_TEMP/naruto-input" \
             --keys "$RUNNER_TEMP/naruto-input/prod.keys" \
-            --title-id "$GAME_TITLE_ID" --package v0 --platform ios \
+            --title-id "$GAME_TITLE_ID" --platform ios \
             --build-root "$RUNNER_TEMP/naruto-build" --gpu none --allow-other-metal \
             --romfs separate --keep-extracted --env-file "$RUNNER_TEMP/naruto-env.txt" \
-            --out "$RUNNER_TEMP/naruto-output/Naruto-Ultimate-Ninja-Storm-Connections-base-v0.ipa" \
+            --out "$RUNNER_TEMP/naruto-output/Naruto-Ultimate-Ninja-Storm-Connections-updated-with-DLC.ipa" \
             --progress lines
       - name: Verify and collect RomFS IMG
         id: img
@@ -199,7 +106,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/naruto-output"
-          IMG="$(find "$RUNNER_TEMP/naruto-build" -type f -path "*/extract/v0/RomFS.img" -print -quit)"
+          IMG="$(find "$RUNNER_TEMP/naruto-build" -type f -path "*/extract/v*/RomFS.img" -print -quit)"
           if [ -z "$IMG" ] || [ ! -s "$IMG" ]; then echo "::error::RomFS.img not found"; exit 1; fi
           # romfs.py validates an extracted directory, not a packed .img. Validate the image header and complete index with romfs_image.py.
           "$PYTHON_BIN" -I dm/tools/romfs_image.py --identity "$IMG"
@@ -223,7 +130,7 @@ jobs:
         if: always() && steps.ipa.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
-          name: Naruto-Ultimate-Ninja-Storm-Connections-base-v0-IPA
+          name: Naruto-Ultimate-Ninja-Storm-Connections-updated-DLC-IPA
           path: ${{ runner.temp }}/naruto-output/Naruto-Ultimate-Ninja-Storm-Connections-base-v0.ipa
           if-no-files-found: warn
           compression-level: 0
@@ -232,7 +139,7 @@ jobs:
         if: always() && steps.img.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
-          name: Naruto-Ultimate-Ninja-Storm-Connections-base-v0-RomFS-IMG
+          name: Naruto-Ultimate-Ninja-Storm-Connections-updated-DLC-RomFS-IMG
           path: ${{ runner.temp }}/naruto-output/RomFS.img
           if-no-files-found: warn
           compression-level: 0
