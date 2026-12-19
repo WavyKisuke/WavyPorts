@@ -28807,6 +28807,21 @@ static void bcp_after_to(const tex_t *t, const tex_t *op, unsigned level, unsign
     id<MTLTexture> om = to_bc ? tex_mtl_replay(&o) : bcp_have(&o);   // the compressed side is made (shaders sample it); an uncompressed one follows only a texture it has
     while (om.parentTexture) om = om.parentTexture;
     if (!om || om == m) return;
+    if (no_bc()) {
+        if (to_bc) {
+            unsigned end = (unsigned)bcp_slices(m, om);
+            if (r) end = MIN(end, first + (unsigned)MAX(r->depth, 1));
+            if (first < end) {
+                gsb_store(t, m, level, first, end - first, r);
+                NvPkg *pk = pkg_shared(&o);
+                if (pk) {
+                    atomic_fetch_add(&pk->wt_gen, 1);
+                    atomic_store(&pk->wt_newer, 1);
+                }
+            }
+        }
+        return;
+    }
     NSUInteger bx = 0, by = 0, nx = BCP_WHOLE, ny = BCP_WHOLE, end = bcp_slices(m, om);
     if (r) {
         if (r->xoffset < 0 || r->yoffset < 0 || r->width <= 0 || r->height <= 0 || r->depth < 0) return;
