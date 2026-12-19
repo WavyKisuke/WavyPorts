@@ -1,12 +1,15 @@
 """Regression test for the production software-BC GPU-producer gate.
 
-Usage: python test_bc_source_sync.py <C compiler>
+Usage: CC=clang python -m unittest dm.gfx.tests.test_bc_source_sync
 This tests CPU ordering with deterministic queued producers; it does not execute Metal.
 """
 from pathlib import Path
+import os
+import shutil
 import subprocess
 import sys
 import tempfile
+import unittest
 
 source = Path(__file__).resolve().parents[1] / "nvn" / "nvn_mtl.m"
 text = source.read_text(encoding="utf-8")
@@ -76,9 +79,18 @@ int main(void) {
 }
 '''
 
-with tempfile.TemporaryDirectory(prefix="bc-source-sync-") as tmp:
-    c_file = Path(tmp) / "test.c"
-    executable = Path(tmp) / "test"
-    c_file.write_text(harness, encoding="utf-8")
-    subprocess.run([sys.argv[1], "-std=c11", "-Wall", "-Wextra", str(c_file), "-o", str(executable)], check=True)
-    subprocess.run([str(executable)], check=True)
+class BCSourceSyncTests(unittest.TestCase):
+    def test_cpu_and_queued_gpu_producer_ordering(self):
+        compiler = shutil.which(os.environ.get("CC", "cc"))
+        if not compiler:
+            self.skipTest("a C compiler is required (set CC)")
+        with tempfile.TemporaryDirectory(prefix="bc-source-sync-") as tmp:
+            c_file = Path(tmp) / "test.c"
+            executable = Path(tmp) / "test"
+            c_file.write_text(harness, encoding="utf-8")
+            subprocess.run([compiler, "-std=c11", "-Wall", "-Wextra", str(c_file), "-o", str(executable)], check=True)
+            subprocess.run([str(executable)], check=True)
+
+
+if __name__ == "__main__":
+    unittest.main()
