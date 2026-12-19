@@ -77,7 +77,7 @@ int main(void) {
         up_begin();
         size_t qoff; id<MTLBuffer> q = up_param_alloc(&qoff);
         uint32_t *pp = (uint32_t *)((uint8_t *)q.contents + qoff); pp[0] = 0; pp[1] = NB * 16; pp[2] = (uint32_t)BYTES; pp[3] = NB * 16; pp[4] = NB; pp[5] = NB; pp[6] = 3;
-        if (g_nup_asts == g_up_astcap) { g_up_astcap = g_up_astcap ? g_up_astcap * 2 : 16; g_up_asts = realloc(g_up_asts, g_up_astcap * sizeof *g_up_asts); }
+        if (g_nup_asts == g_up_astcap) { g_up_astcap = g_up_astcap ? g_up_astcap * 2 : 16; g_up_asts = realloc_or_die(g_up_asts, g_up_astcap * sizeof *g_up_asts, "upload ASTC jobs"); }
         g_up_asts[g_nup_asts++] = (up_ast){stg, q, qoff, NB, NB};
         up_blit_add(stg, BYTES, NB * 16, BYTES, MTLSizeMake(NB * 4, NB * 4, 1), t, 0, 0); [g_up_texs addObject:t];
         tex_zero_fill(t, 1);
