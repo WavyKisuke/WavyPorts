@@ -29,7 +29,7 @@ jobs:
         run: |
           set -euo pipefail
           df -h /
-          sudo rm -rf "$HOME/Library/Developer/Xcode/DerivedData" "$HOME/Library/Developer/Xcode/Archives" "$HOME/Library/Developer/Xcode/iOS DeviceSupport" "$HOME/Library/Developer/Xcode/DocumentationCache" "$HOME/Library/CoreSimulator/Devices" "$HOME/Library/Caches/org.swift.swiftpm" "$HOME/Library/Caches/Homebrew" "$HOME/Library/Caches/pip" "/Library/Developer/CoreSimulator/Profiles/Runtimes" "/Library/Developer/CoreSimulator/Caches"
+          sudo rm -rf "$HOME/Library/Developer/Xcode/DerivedData" "$HOME/Library/Developer/Xcode/Archives" "$HOME/Library/Developer/Xcode/iOS DeviceSupport" "$HOME/Library/Developer/Xcode/DocumentationCache" "$HOME/Library/Developer/CoreSimulator/Devices" "$HOME/Library/Caches/org.swift.swiftpm" "$HOME/Library/Caches/Homebrew" "$HOME/Library/Caches/pip" "/Library/Developer/CoreSimulator/Profiles/Runtimes" "/Library/Developer/CoreSimulator/Caches"
           xcrun simctl delete unavailable 2>/dev/null || true
           brew cleanup -s 2>/dev/null || true
           df -h /
@@ -84,7 +84,7 @@ jobs:
           "$PYTHON_BIN" scripts/stage_naruto_drive_inputs.py
       - name: Write A14 no-BC runtime settings
         run: |
-          printf '%s\\n' 'DM_NO_BC_ASTC=0' 'DM_NO_BC_CPU=bc1-3' 'DM_NVN_BC_ALIAS=1' > "$RUNNER_TEMP/naruto-env.txt"
+          printf '%s\n' 'DM_NO_BC_ASTC=0' 'DM_NO_BC_CPU=bc1-3' 'DM_NVN_BC_ALIAS=1' > "$RUNNER_TEMP/naruto-env.txt"
       - name: Build iPhone IPA with RomFS kept separate
         id: build
         continue-on-error: true
@@ -106,7 +106,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/naruto-output"
-          IMG="$("$PYTHON_BIN" -c 'import re,sys; from pathlib import Path; root=Path(sys.argv[1]); found=[(int(m.group(1)),p) for p in root.glob("**/extract/v*/RomFS.img") if (m:=re.fullmatch(r"v(\\d+)",p.parent.name))]; print(max(found,key=lambda x:x[0])[1] if found else "")' "$RUNNER_TEMP/naruto-build")"
+          IMG="$("$PYTHON_BIN" -c 'import re,sys; from pathlib import Path; root=Path(sys.argv[1]); found=[(int(m.group(1)),p) for p in root.glob("**/extract/v*/RomFS.img") if (m:=re.fullmatch(r"v(\d+)",p.parent.name))]; print(max(found,key=lambda x:x[0])[1] if found else "")' "$RUNNER_TEMP/naruto-build")"
           if [ -z "$IMG" ] || [ ! -s "$IMG" ]; then echo "::error::RomFS.img not found"; exit 1; fi
           "$PYTHON_BIN" -I dm/tools/romfs_image.py --identity "$IMG"
           shasum -a 256 "$IMG"
