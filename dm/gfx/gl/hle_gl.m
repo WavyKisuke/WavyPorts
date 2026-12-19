@@ -736,13 +736,14 @@ enum { K_COL, K_DEPTH, K_DS, K_BLOCK };
 typedef struct { MTLPixelFormat pf; uint8_t bytes, bw, bh, kind; MTLTextureSwizzleChannels swz; const char *name; } fmt_t;
 #define SWZ(r, g, b, a) {MTLTextureSwizzle##r, MTLTextureSwizzle##g, MTLTextureSwizzle##b, MTLTextureSwizzle##a}
 #define SW0 SWZ(Red, Green, Blue, Alpha)
-enum { F_RGBA8, F_BGRA8, F_SRGBA8, F_R8, F_RG8, F_L8, F_A8, F_LA8, F_RGBA16F, F_RGBA32F, F_R16F, F_RG16F, F_R32F, F_RG32F, F_RG11B10F, F_RGB10A2, F_RGBA16,
+enum { F_RGBA8, F_BGRA8, F_SRGBA8, F_R8, F_RG8, F_R8S, F_RG8S, F_L8, F_A8, F_LA8, F_RGBA16F, F_RGBA32F, F_R16F, F_RG16F, F_R32F, F_RG32F, F_RG11B10F, F_RGB10A2, F_RGBA16,
        F_D16, F_D32F, F_D32FS8, F_S8, F_BC1_RGB, F_BC1, F_BC2, F_BC3, F_BC1_SRGB, F_BC2_SRGB, F_BC3_SRGB, F_BC4, F_BC4S, F_BC5, F_BC5S, F_BC7, F_BC7_SRGB, F_BC6S, F_BC6U,
        F_ASTC4, F_ASTC4_SRGB, F_R16UI, F_RG32UI, F_RGBA32UI, F_RG16, F_N };
 static const fmt_t g_fmt[F_N] = {
     [F_RGBA8] = {MTLPixelFormatRGBA8Unorm, 4, 1, 1, K_COL, SW0, "RGBA8"}, [F_BGRA8] = {MTLPixelFormatBGRA8Unorm, 4, 1, 1, K_COL, SW0, "BGRA8"},
     [F_SRGBA8] = {MTLPixelFormatRGBA8Unorm_sRGB, 4, 1, 1, K_COL, SW0, "SRGB8_ALPHA8"},
     [F_R8] = {MTLPixelFormatR8Unorm, 1, 1, 1, K_COL, SW0, "R8"}, [F_RG8] = {MTLPixelFormatRG8Unorm, 2, 1, 1, K_COL, SW0, "RG8"},
+    [F_R8S] = {MTLPixelFormatR8Snorm, 1, 1, 1, K_COL, SW0, "R8_SNORM"}, [F_RG8S] = {MTLPixelFormatRG8Snorm, 2, 1, 1, K_COL, SW0, "RG8_SNORM"},
     [F_RG16] = {MTLPixelFormatRG16Unorm, 4, 1, 1, K_COL, SW0, "RG16"},
     [F_L8] = {MTLPixelFormatR8Unorm, 1, 1, 1, K_COL, SWZ(Red, Red, Red, One), "LUMINANCE"}, [F_A8] = {MTLPixelFormatR8Unorm, 1, 1, 1, K_COL, SWZ(Zero, Zero, Zero, Red), "ALPHA"},
     [F_LA8] = {MTLPixelFormatRG8Unorm, 2, 1, 1, K_COL, SWZ(Red, Red, Red, Green), "LUMINANCE_ALPHA"},
@@ -843,8 +844,8 @@ static int gl_bc_fallback(int f, uint32_t *nvn) {
     case F_BC2: *nvn = 0x43; return F_RGBA8; case F_BC3: *nvn = 0x44; return F_RGBA8;
     case F_BC1_SRGB: *nvn = 0x45; return F_SRGBA8; case F_BC2_SRGB: *nvn = 0x47; return F_SRGBA8;
     case F_BC3_SRGB: *nvn = 0x48; return F_SRGBA8; case F_BC4: *nvn = 0x49; return F_R8;
-    case F_BC4S: *nvn = 0x4a; return F_R8; case F_BC5: *nvn = 0x4b; return F_RG8;
-    case F_BC5S: *nvn = 0x4c; return F_RG8; case F_BC7: *nvn = 0x4d; return F_RGBA8;
+    case F_BC4S: *nvn = 0x4a; return F_R8S; case F_BC5: *nvn = 0x4b; return F_RG8;
+    case F_BC5S: *nvn = 0x4c; return F_RG8S; case F_BC7: *nvn = 0x4d; return F_RGBA8;
     case F_BC7_SRGB: *nvn = 0x4e; return F_SRGBA8; case F_BC6S: *nvn = 0x4f; return F_RGBA16F;
     case F_BC6U: *nvn = 0x50; return F_RGBA16F; default: return f;
     }
