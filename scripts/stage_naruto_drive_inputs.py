@@ -10,8 +10,11 @@ GIB = 1024 ** 3
 ROOT = Path(os.environ["RUNNER_TEMP"]) / "naruto-input"
 BASE_FOLDER = os.environ["GOOGLE_DRIVE_FOLDER_ID"]
 UPDATE_FOLDER = os.environ["NARUTO_UPDATE_DRIVE_FOLDER_ID"].strip()
+m = re.search(r"/folders/([A-Za-z0-9_-]+)", UPDATE_FOLDER)
+if m:
+    UPDATE_FOLDER = m.group(1)
 if not UPDATE_FOLDER:
-    raise SystemExit("Set the update Google Drive folder ID in the workflow dispatch input.")
+    raise SystemExit("Set the update Google Drive folder link or ID in the workflow dispatch input.")
 raw = os.environ.get("GOOGLE_SERVICE_ACCOUNT_JSON", "").strip()
 if not raw:
     raise SystemExit("Missing GOOGLE_SERVICE_ACCOUNT_JSON Actions secret.")
@@ -62,9 +65,9 @@ def download_file(item, destination):
         raise SystemExit(f"Size mismatch for {item['name']}")
     return expected
 
-def stage_package_folder(folder_id, label, output_name, exclude_extras=False):
+def stage_package_folder(folder_id, label, output_name, exclude_extras=False, expected_parts=None):
     items = list_folder(folder_id)
-    packages = [x for x in items if x["name"].lower().endswith((".nsp", ".nsz"))]
+    packages = [x for x in items if x["name"].lower().endswith((".nsp", ".nsz")) and not (exclude_extras and any(w in x["name"].lower() for w in ("update", "dlc", "patch")))]
     groups = {}
     for item in items:
         name = item["name"].strip()
@@ -76,7 +79,10 @@ def stage_package_folder(folder_id, label, output_name, exclude_extras=False):
         parsed = part_number(name)
         if parsed:
             key, number = parsed
-            groups.setdefault(key, {})[number] = item
+            bucket = groups.setdefault(key, {})
+            if number in bucket:
+                raise SystemExit(f"Duplicate {label} split-part number {number}: {bucket[number]['name']} and {name}")
+            bucket[number] = item
     if len(packages) == 1 and not groups:
         selected = [packages[0]]
         suffix = Path(packages[0]["name"]).suffix.lower()
@@ -88,6 +94,8 @@ def stage_package_folder(folder_id, label, output_name, exclude_extras=False):
         first = nums[0] if nums else 1
         if first not in (0, 1) or nums != list(range(first, first + len(nums))):
             raise SystemExit(f"{label} parts are not consecutive from 0 or 1: {nums}")
+        if expected_parts is not None and len(nums) != expected_parts:
+            raise SystemExit(f"{label} must contain exactly {expected_parts} split parts; found {len(nums)}")
         target = ROOT / (output_name + ".nsp")
         with target.open("wb") as out:
             for n in nums:
@@ -108,11 +116,14 @@ def stage_package_folder(folder_id, label, output_name, exclude_extras=False):
         magic = f.read(4)
     if magic not in (b"PFS0", b"NSZ0"):
         raise SystemExit(f"{label} package has an invalid NSP/NSZ header: {magic!r}")
+    if magic == b"NSZ0" and target.suffix.lower() != ".nsz":
+        target = target.with_suffix(".nsz")
+        target.with_suffix(".nsp").replace(target)
     print(f"Verified {label}: {target.name}, {target.stat().st_size / GIB:.2f} GiB")
     return target
 
 base = stage_package_folder(BASE_FOLDER, "base", "Naruto-base", exclude_extras=True)
-update = stage_package_folder(UPDATE_FOLDER, "update", "Naruto-update")
+update = stage_package_folder(UPDATE_FOLDER, "update", "Naruto-update", expected_parts=100)
 # DLC is supplied as a ZIP in the original game folder. Download and safely extract it.
 base_items = list_folder(BASE_FOLDER)
 zips = [x for x in base_items if x["name"].lower().endswith(".zip") and "dlc" in x["name"].lower()]
