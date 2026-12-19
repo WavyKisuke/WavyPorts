@@ -100,7 +100,23 @@ def stage_package_folder(folder_id, label, output_name, exclude_extras=False, ex
             key, number = parsed
             bucket = groups.setdefault(key, {})
             if number in bucket:
-                raise SystemExit(f"Duplicate {label} split-part number {number}: {bucket[number]['name']} and {name}")
+                previous = bucket[number]
+                same_file = previous["id"] == item["id"]
+                same_content = (
+                    int(previous.get("size") or 0) == int(item.get("size") or 0)
+                    and bool(previous.get("md5Checksum"))
+                    and previous.get("md5Checksum") == item.get("md5Checksum")
+                )
+                if same_file or same_content:
+                    print(f"Skipping duplicate Drive listing for {label} part {number}: {name}")
+                    continue
+                raise SystemExit(
+                    f"Conflicting duplicate {label} split-part number {number}: "
+                    f"{previous['name']} (id={previous['id']}, size={previous.get('size')}, "
+                    f"md5={previous.get('md5Checksum')}) vs "
+                    f"{name} (id={item['id']}, size={item.get('size')}, "
+                    f"md5={item.get('md5Checksum')}); refusing to choose different file contents."
+                )
             bucket[number] = item
     if len(packages) == 1 and not groups:
         selected = [packages[0]]
