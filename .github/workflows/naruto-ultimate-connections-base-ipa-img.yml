@@ -16,6 +16,7 @@ jobs:
       PYTHONUNBUFFERED: "1"
       DM_NO_BC_ASTC: "0"
       DM_NO_BC_CPU: "bc1-3"
+      DM_NVN_BC_ALIAS: "1"
       DMSH_TARGETS: "ios"
       DM_NVN_GL_CAPTURE: "1"
     steps:
@@ -176,7 +177,7 @@ jobs:
           PY
       - name: Write A14 no-BC runtime settings
         run: |
-          printf '%s\n' 'DM_NO_BC_ASTC=0' 'DM_NO_BC_CPU=bc1-3' > "$RUNNER_TEMP/naruto-env.txt"
+          printf '%s\n' 'DM_NO_BC_ASTC=0' 'DM_NO_BC_CPU=bc1-3' 'DM_NVN_BC_ALIAS=1' > "$RUNNER_TEMP/naruto-env.txt"
       - name: Build iPhone IPA with RomFS kept separate
         id: build
         continue-on-error: true
