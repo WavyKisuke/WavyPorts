@@ -28327,6 +28327,7 @@ static void copy_b2t(const p_copy_b2t *c, uint32_t size) {
     uint32_t upf; int ubpp;
     if (is_astc4(t.pixelFormat) || bc_unpack(c->tex->d.format, &upf, &ubpp)) {
         gsb_store_buf(c->tex, level, layer0 + (unsigned)c->r.zoffset, (unsigned)nz, &c->r, sb.gpuAddress + mo, row, img);
+        if (level == 0) ua_note_write(c->tex, t, 0, 0);
     }
     if (is_astc4(t.pixelFormat) && nvn_fmt_bc((uint32_t)c->tex->d.format)) {   // No BC, BC1–3 stored as ASTC: the blocks in the source are transcoded on the CPU into a temporary buffer, then copied block-wise
         const uint8_t *src = [sb contents];
