@@ -1,11 +1,6 @@
 name: Naruto Ultimate Ninja Storm Connections - Updated IPA + RomFS IMG
 on:
   workflow_dispatch:
-    inputs:
-      update_drive_folder_id:
-        description: "Google Drive folder ID containing the 100 split Naruto update parts (shared with GOOGLE_SERVICE_ACCOUNT_JSON)"
-        required: true
-        type: string
 permissions:
   contents: read
 concurrency:
@@ -18,6 +13,7 @@ jobs:
     env:
       GAME_TITLE_ID: "01005A20190A6000"
       GOOGLE_DRIVE_FOLDER_ID: "1MW2bFVdxf0IGrzWESEWr5JzW-M_KUCY4"
+      NARUTO_UPDATE_DRIVE_FOLDER_ID: "11G3VO2f9zF4atuGy0SEemWh40wT-AZa9"
       PYTHONUNBUFFERED: "1"
       DM_NO_BC_ASTC: "0"
       DM_NO_BC_CPU: "bc1-3"
@@ -83,7 +79,6 @@ jobs:
         timeout-minutes: 150
         env:
           GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
-          NARUTO_UPDATE_DRIVE_FOLDER_ID: ${{ inputs.update_drive_folder_id }}
         run: |
           set -euo pipefail
           "$PYTHON_BIN" scripts/stage_naruto_drive_inputs.py
