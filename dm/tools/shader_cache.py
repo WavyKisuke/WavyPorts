@@ -21,7 +21,7 @@ from decomp import zstd_mod
 try: import vol_space   # beside this module in dm/tools
 except ImportError: vol_space = None
 
-try: zstd = zstd_mod()
+try: zstd: Any = zstd_mod()
 except ImportError: zstd = None
 
 # v2 schema stores (codec, payload) instead of v1's raw (data) column so older checkouts fail closed with "no such column: b.data" instead of reading Zstd bytes as raw libraries.
