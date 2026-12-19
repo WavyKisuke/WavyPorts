@@ -1,0 +1,162 @@
+#!/usr/bin/env python3
+"""Stage Naruto base, update and DLC packages from Google Drive for build_ipa_from_nsp.py."""
+import json, os, re, shutil, zipfile
+from pathlib import Path, PurePosixPath
+from google.oauth2 import service_account
+from googleapiclient.discovery import build
+from googleapiclient.http import MediaIoBaseDownload
+
+GIB = 1024 ** 3
+ROOT = Path(os.environ["RUNNER_TEMP"]) / "naruto-input"
+BASE_FOLDER = os.environ["GOOGLE_DRIVE_FOLDER_ID"]
+UPDATE_FOLDER = os.environ["NARUTO_UPDATE_DRIVE_FOLDER_ID"].strip()
+if not UPDATE_FOLDER:
+    raise SystemExit("Set the update Google Drive folder ID in the workflow dispatch input.")
+raw = os.environ.get("GOOGLE_SERVICE_ACCOUNT_JSON", "").strip()
+if not raw:
+    raise SystemExit("Missing GOOGLE_SERVICE_ACCOUNT_JSON Actions secret.")
+creds = service_account.Credentials.from_service_account_info(
+    json.loads(raw), scopes=["https://www.googleapis.com/auth/drive.readonly"])
+drive = build("drive", "v3", credentials=creds, cache_discovery=False)
+ROOT.mkdir(parents=True, exist_ok=True)
+
+def list_folder(folder_id):
+    items, token = [], None
+    while True:
+        page = drive.files().list(
+            q=f"'{folder_id}' in parents and trashed = false", pageSize=1000,
+            pageToken=token, fields="nextPageToken,files(id,name,size,mimeType,md5Checksum)",
+            supportsAllDrives=True, includeItemsFromAllDrives=True
+        ).execute(num_retries=5)
+        items.extend(page.get("files", []))
+        token = page.get("nextPageToken")
+        if not token:
+            return [x for x in items if x.get("mimeType") != "application/vnd.google-apps.folder"]
+
+def part_number(name):
+    patterns = (
+        r"^(.+?)\.part[._ -]?(\d{1,})$",
+        r"^(.+?)[._ -](\d{3,})\.part$",
+        r"^(.+?\.(?:nsp|nsz))[._-](\d{3,})$",
+        r"^(.+?)[._-](\d{3,})$",
+    )
+    for pattern in patterns:
+        m = re.fullmatch(pattern, name, re.I)
+        if m:
+            return m.group(1).strip(" ._-"), int(m.group(2))
+    return None
+
+def download_file(item, destination):
+    expected = int(item.get("size") or 0)
+    if expected <= 0:
+        raise SystemExit(f"Drive did not report a valid size for {item['name']}")
+    request = drive.files().get_media(fileId=item["id"], supportsAllDrives=True)
+    with destination.open("wb") as out:
+        dl = MediaIoBaseDownload(out, request, chunksize=16 * 1024 * 1024)
+        done = False
+        while not done:
+            status, done = dl.next_chunk(num_retries=5)
+            if status:
+                print(f"{item['name']}: {int(status.progress() * 100)}%", flush=True)
+    if destination.stat().st_size != expected:
+        raise SystemExit(f"Size mismatch for {item['name']}")
+    return expected
+
+def stage_package_folder(folder_id, label, output_name, exclude_extras=False):
+    items = list_folder(folder_id)
+    packages = [x for x in items if x["name"].lower().endswith((".nsp", ".nsz"))]
+    groups = {}
+    for item in items:
+        name = item["name"].strip()
+        low = name.lower()
+        if low.endswith((".zip", ".nsp", ".nsz")):
+            continue
+        if exclude_extras and any(w in low for w in ("update", "dlc", "patch")):
+            continue
+        parsed = part_number(name)
+        if parsed:
+            key, number = parsed
+            groups.setdefault(key, {})[number] = item
+    if len(packages) == 1 and not groups:
+        selected = [packages[0]]
+        suffix = Path(packages[0]["name"]).suffix.lower()
+        target = ROOT / (output_name + suffix)
+        download_file(selected[0], target)
+    elif not packages and len(groups) == 1:
+        group = next(iter(groups.values()))
+        nums = sorted(group)
+        first = nums[0] if nums else 1
+        if first not in (0, 1) or nums != list(range(first, first + len(nums))):
+            raise SystemExit(f"{label} parts are not consecutive from 0 or 1: {nums}")
+        target = ROOT / (output_name + ".nsp")
+        with target.open("wb") as out:
+            for n in nums:
+                item = group[n]
+                temp = ROOT / (f".{label}-{n:05d}.part")
+                download_file(item, temp)
+                with temp.open("rb") as src:
+                    shutil.copyfileobj(src, out, 8 * 1024 * 1024)
+                temp.unlink()
+        suffix = ".nsp"
+    else:
+        raise SystemExit(
+            f"Expected exactly one {label} package or numbered part group; "
+            f"packages={[x['name'] for x in packages]}, "
+            f"groups={{k: sorted(v) for k,v in groups.items()}}"
+        )
+    with target.open("rb") as f:
+        magic = f.read(4)
+    if magic not in (b"PFS0", b"NSZ0"):
+        raise SystemExit(f"{label} package has an invalid NSP/NSZ header: {magic!r}")
+    print(f"Verified {label}: {target.name}, {target.stat().st_size / GIB:.2f} GiB")
+    return target
+
+base = stage_package_folder(BASE_FOLDER, "base", "Naruto-base", exclude_extras=True)
+update = stage_package_folder(UPDATE_FOLDER, "update", "Naruto-update")
+# DLC is supplied as a ZIP in the original game folder. Download and safely extract it.
+base_items = list_folder(BASE_FOLDER)
+zips = [x for x in base_items if x["name"].lower().endswith(".zip") and "dlc" in x["name"].lower()]
+if not zips:
+    # Accept a uniquely named ZIP even if its filename does not contain "DLC".
+    zips = [x for x in base_items if x["name"].lower().endswith(".zip")]
+if len(zips) != 1:
+    raise SystemExit(f"Expected exactly one DLC ZIP in the original game folder; found {[x['name'] for x in zips]}")
+zip_path = ROOT / "Naruto-DLC-source.zip"
+download_file(zips[0], zip_path)
+dlc_root = ROOT / "dlc-extracted"
+dlc_root.mkdir(exist_ok=True)
+with zipfile.ZipFile(zip_path) as archive:
+    for info in archive.infolist():
+        if info.is_dir():
+            continue
+        rel = PurePosixPath(info.filename)
+        if rel.is_absolute() or ".." in rel.parts:
+            raise SystemExit(f"Unsafe path in DLC ZIP: {info.filename}")
+        dest = dlc_root.joinpath(*rel.parts)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        with archive.open(info) as src, dest.open("wb") as out:
+            shutil.copyfileobj(src, out, 8 * 1024 * 1024)
+zip_path.unlink()
+dlc_packages = sorted(p for p in dlc_root.rglob("*") if p.is_file() and p.suffix.lower() in (".nsp", ".nsz"))
+if not dlc_packages:
+    raise SystemExit("The DLC ZIP did not contain any .nsp or .nsz packages.")
+for index, source in enumerate(dlc_packages, 1):
+    target = ROOT / f"Naruto-DLC-{index:02d}{source.suffix.lower()}"
+    if target.exists():
+        raise SystemExit(f"Duplicate DLC output name: {target.name}")
+    shutil.move(str(source), target)
+    with target.open("rb") as f:
+        if f.read(4) not in (b"PFS0", b"NSZ0"):
+            raise SystemExit(f"Invalid DLC package header: {target.name}")
+    print(f"Verified DLC: {target.name}, {target.stat().st_size / GIB:.2f} GiB")
+shutil.rmtree(dlc_root)
+# Disk preflight uses the complete staged package size; build_ipa_from_nsp.py
+# performs additional stage-by-stage checkpoints before extraction and IPA packaging.
+packages = [p for p in ROOT.iterdir() if p.is_file() and p.suffix.lower() in (".nsp", ".nsz")]
+total = sum(p.stat().st_size for p in packages)
+free = shutil.disk_usage(ROOT).free
+required = max(int(total * 2.0) + 8 * GIB, 30 * GIB)
+print(f"All packages: {total / GIB:.2f} GiB; free: {free / GIB:.2f} GiB; conservative reserve: {required / GIB:.2f} GiB")
+if free < required:
+    raise SystemExit("Insufficient runner disk space for base + update + DLC extraction, shaders, RomFS and IPA.")
+print("Naruto base, update and DLC inputs are staged and verified.")
