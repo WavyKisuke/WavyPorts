@@ -28784,6 +28784,7 @@ static int bcp_up_blocks(id<MTLTexture> from, id<MTLTexture> to) {
 // Before a GPU write of side t into its host texture m: m is filled from the other side's texture when they are not equal yet. 1 when t has a pair (*o its other side)
 static int bcp_before(const tex_t *t, id<MTLTexture> mt, tex_t *o) {
     if (!mt || !bcp_find(t, o)) return 0;
+    if (no_bc()) return 1;
     id<MTLTexture> m = mt; while (m.parentTexture) m = m.parentTexture;
     id<MTLTexture> om = bcp_have(o);
     if (om && om != m && !bcp_synced(m, om)) {
