@@ -24,17 +24,53 @@ drive = build("drive", "v3", credentials=creds, cache_discovery=False)
 ROOT.mkdir(parents=True, exist_ok=True)
 
 def list_folder(folder_id):
-    items, token = [], None
-    while True:
-        page = drive.files().list(
-            q=f"'{folder_id}' in parents and trashed = false", pageSize=1000,
-            pageToken=token, fields="nextPageToken,files(id,name,size,mimeType,md5Checksum)",
-            supportsAllDrives=True, includeItemsFromAllDrives=True
-        ).execute(num_retries=5)
-        items.extend(page.get("files", []))
-        token = page.get("nextPageToken")
-        if not token:
-            return [x for x in items if x.get("mimeType") != "application/vnd.google-apps.folder"]
+    """List all files below a Drive folder, including nested folders and shared-drive items.
+
+    Drive's default user corpus can omit items in shared drives. Search all accessible
+    drives explicitly, walk nested folders, and resolve Drive shortcuts so a split
+    package is not silently treated as incomplete just because its parts are nested.
+    """
+    items, pending, visited_folders, seen_files = [], [folder_id], set(), set()
+    while pending:
+        current = pending.pop()
+        if current in visited_folders:
+            continue
+        visited_folders.add(current)
+        token = None
+        while True:
+            page = drive.files().list(
+                q=f"'{current}' in parents and trashed = false", pageSize=1000,
+                pageToken=token,
+                fields="nextPageToken,files(id,name,size,mimeType,md5Checksum,shortcutDetails)",
+                corpora="allDrives", supportsAllDrives=True, includeItemsFromAllDrives=True
+            ).execute(num_retries=5)
+            for item in page.get("files", []):
+                mime = item.get("mimeType")
+                if mime == "application/vnd.google-apps.folder":
+                    pending.append(item["id"])
+                    continue
+                if mime == "application/vnd.google-apps.shortcut":
+                    target_id = (item.get("shortcutDetails") or {}).get("targetId")
+                    if not target_id:
+                        print(f"Skipping Drive shortcut without target: {item.get('name')}")
+                        continue
+                    target = drive.files().get(
+                        fileId=target_id,
+                        fields="id,name,size,mimeType,md5Checksum",
+                        supportsAllDrives=True
+                    ).execute(num_retries=5)
+                    if target.get("mimeType") == "application/vnd.google-apps.folder":
+                        pending.append(target["id"])
+                        continue
+                    item = target
+                if item.get("id") not in seen_files:
+                    seen_files.add(item.get("id"))
+                    items.append(item)
+            token = page.get("nextPageToken")
+            if not token:
+                break
+    print(f"Drive inventory for folder {folder_id}: {len(items)} files across {len(visited_folders)} folders")
+    return items
 
 def part_number(name):
     patterns = (
