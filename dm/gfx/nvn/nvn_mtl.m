@@ -5225,7 +5225,9 @@ static int no_bc(void) {
 #if TARGET_OS_IPHONE
         int platform_no_bc = 1;
 #else
-        int platform_no_bc = ![g_dev supportsBCTextureCompression];
+        // Test doubles and older Metal devices may not implement this optional query.
+        int platform_no_bc = !g_dev || ![g_dev respondsToSelector:@selector(supportsBCTextureCompression)] ||
+                             ![g_dev supportsBCTextureCompression];
 #endif
         v = (e && *e && strcmp(e, "0")) || platform_no_bc;
         if (v) MLOG("using the no-BC texture path%s: BC1–3 use ASTC 4x4 when enabled; remaining BC formats are decompressed",
