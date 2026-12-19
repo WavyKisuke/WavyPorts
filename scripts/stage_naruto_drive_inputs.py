@@ -22,24 +22,6 @@ creds = service_account.Credentials.from_service_account_info(
     json.loads(raw), scopes=["https://www.googleapis.com/auth/drive.readonly"])
 drive = build("drive", "v3", credentials=creds, cache_discovery=False)
 ROOT.mkdir(parents=True, exist_ok=True)
-# Estimate the complete Drive download before writing large files to the runner.
-base_inventory = list_folder(BASE_FOLDER)
-update_inventory = list_folder(UPDATE_FOLDER)
-def relevant_size(item, base=False):
-    name = item["name"].lower()
-    if name.endswith((".nsp", ".nsz", ".zip")):
-        if base and any(w in name for w in ("update", "patch")):
-            return 0
-        return int(item.get("size") or 0)
-    if base and any(w in name for w in ("update", "dlc", "patch")):
-        return 0
-    return int(item.get("size") or 0) if part_number(item["name"]) else 0
-estimated_download = sum(relevant_size(x, base=True) for x in base_inventory) + sum(relevant_size(x) for x in update_inventory)
-free_before_download = shutil.disk_usage(ROOT).free
-required_before_download = max(int(estimated_download * 2.0) + 8 * GIB, 30 * GIB)
-print(f"Estimated Drive inputs: {estimated_download / GIB:.2f} GiB; free before download: {free_before_download / GIB:.2f} GiB; required reserve: {required_before_download / GIB:.2f} GiB")
-if free_before_download < required_before_download:
-    raise SystemExit("Insufficient runner disk space before downloading base + update + DLC.")
 
 def list_folder(folder_id):
     items, token = [], None
@@ -66,6 +48,25 @@ def part_number(name):
         if m:
             return m.group(1).strip(" ._-"), int(m.group(2))
     return None
+
+# Estimate the complete Drive download before writing large files to the runner.
+base_inventory = list_folder(BASE_FOLDER)
+update_inventory = list_folder(UPDATE_FOLDER)
+def relevant_size(item, base=False):
+    name = item["name"].lower()
+    if name.endswith((".nsp", ".nsz", ".zip")):
+        if base and any(w in name for w in ("update", "patch")):
+            return 0
+        return int(item.get("size") or 0)
+    if base and any(w in name for w in ("update", "dlc", "patch")):
+        return 0
+    return int(item.get("size") or 0) if part_number(item["name"]) else 0
+estimated_download = sum(relevant_size(x, base=True) for x in base_inventory) + sum(relevant_size(x) for x in update_inventory)
+free_before_download = shutil.disk_usage(ROOT).free
+required_before_download = max(int(estimated_download * 2.0) + 8 * GIB, 30 * GIB)
+print(f"Estimated Drive inputs: {estimated_download / GIB:.2f} GiB; free before download: {free_before_download / GIB:.2f} GiB; required reserve: {required_before_download / GIB:.2f} GiB")
+if free_before_download < required_before_download:
+    raise SystemExit("Insufficient runner disk space before downloading base + update + DLC.")
 
 def download_file(item, destination):
     expected = int(item.get("size") or 0)
