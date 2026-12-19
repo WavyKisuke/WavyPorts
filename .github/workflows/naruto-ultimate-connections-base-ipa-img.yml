@@ -111,7 +111,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/naruto-output"
-          IMG="$("$PYTHON_BIN" -c 'import re,sys; from pathlib import Path; root=Path(sys.argv[1]); found=[(int(m.group(1)),p) for p in root.glob("**/extract/v*/RomFS.img") if (m:=re.fullmatch(r"v(\\d+)",p.parent.name))]; print(max(found,key=lambda x:x[0])[1] if found else "")' "$RUNNER_TEMP/naruto-build")"
+          IMG="$("$PYTHON_BIN" -c 'import re,sys; from pathlib import Path; root=Path(sys.argv[1]); found=[(int(m.group(1)),p) for p in root.glob("**/extract/v*/RomFS.img") if (m:=re.fullmatch(r"v(\d+)",p.parent.name))]; print(max(found,key=lambda x:x[0])[1] if found else "")' "$RUNNER_TEMP/naruto-build")"
           if [ -z "$IMG" ] || [ ! -s "$IMG" ]; then echo "::error::RomFS.img not found"; exit 1; fi
           # romfs.py validates an extracted directory, not a packed .img. Validate the image header and complete index with romfs_image.py.
           "$PYTHON_BIN" -I dm/tools/romfs_image.py --identity "$IMG"
