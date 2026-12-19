@@ -3025,7 +3025,10 @@ static int gl_bc_fallback_required(void) {
 #if TARGET_OS_IPHONE
     return 1;
 #else
-    return g_dev && ![g_dev supportsBCTextureCompression];
+    // Test devices and older Metal implementations may not expose this optional selector.
+    // Treat an absent capability query as requiring the safe decoded path.
+    return !g_dev || ![g_dev respondsToSelector:@selector(supportsBCTextureCompression)] ||
+           ![g_dev supportsBCTextureCompression];
 #endif
 }
 static int gl_bc_unpack_info(int f, uint32_t *nvn_fmt, int *block_bytes, int *out_fmt) {
