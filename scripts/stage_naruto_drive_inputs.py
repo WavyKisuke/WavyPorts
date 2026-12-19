@@ -99,10 +99,10 @@ def relevant_size(item, base=False):
     return int(item.get("size") or 0) if part_number(item["name"]) else 0
 estimated_download = sum(relevant_size(x, base=True) for x in base_inventory) + sum(relevant_size(x) for x in update_inventory)
 free_before_download = shutil.disk_usage(ROOT).free
-required_before_download = max(int(estimated_download * 2.0) + int(7.5 * GIB), 30 * GIB)
+required_before_download = max(int(estimated_download * 2.0) + 6 * GIB, 30 * GIB)
 print(f"Estimated Drive inputs: {estimated_download / GIB:.2f} GiB; free before download: {free_before_download / GIB:.2f} GiB; required reserve: {required_before_download / GIB:.2f} GiB")
 if free_before_download < required_before_download:
-    raise SystemExit("Insufficient runner disk space before downloading base + update + DLC.")
+    raise SystemExit("Insufficient runner disk space before downloading base + update + DLC; need 2x staged input estimate plus a 6 GiB extraction reserve.")
 
 def download_file(item, destination):
     expected = int(item.get("size") or 0)
