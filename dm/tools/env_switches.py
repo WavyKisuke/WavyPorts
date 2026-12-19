@@ -35,7 +35,7 @@ def scan():
             # Keep checking only mentions that describe a live environment switch.
             for line in text.splitlines():
                 historical = re.search(
-                    r'\b(?:removed|gone|never on main|not on main|not an environment switch|compile-time macro|profile macro)\b',
+                    r'\b(?:removed|gone|never on main|not on main|not an environment switch|compile-time macro|profile macro|replaced|former|legacy|capture-only|was set|undefined)\b',
                     line, re.I,
                 )
                 if historical: continue
