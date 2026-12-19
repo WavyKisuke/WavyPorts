@@ -1,4 +1,4 @@
-name: Naruto Ultimate Ninja Storm Connections - Base IPA + RomFS IMG
+name: Naruto Ultimate Ninja Storm Connections - Updated IPA + RomFS IMG
 on:
   workflow_dispatch:
     inputs:
@@ -118,7 +118,7 @@ jobs:
         if: always()
         run: |
           set -euo pipefail
-          IPA="$RUNNER_TEMP/naruto-output/Naruto-Ultimate-Ninja-Storm-Connections-base-v0.ipa"
+          IPA="$RUNNER_TEMP/naruto-output/Naruto-Ultimate-Ninja-Storm-Connections-updated-with-DLC.ipa"
           if [ ! -s "$IPA" ]; then echo "::error::IPA not found"; exit 1; fi
           unzip -t "$IPA" | tail -3
           echo "Checking the packaged OpenGL shader table and Metal library..."
@@ -126,16 +126,16 @@ jobs:
           unzip -Z1 "$IPA" | grep -F '/msl/gl/gl_shaders.metallib' || { echo "::error::IPA is missing msl/gl/gl_shaders.metallib"; exit 1; }
           ls -lh "$IPA" "$RUNNER_TEMP/naruto-output/RomFS.img" 2>/dev/null || true
           df -h "$RUNNER_TEMP"
-      - name: Upload base IPA
+      - name: Upload updated Naruto IPA
         if: always() && steps.ipa.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
           name: Naruto-Ultimate-Ninja-Storm-Connections-updated-DLC-IPA
-          path: ${{ runner.temp }}/naruto-output/Naruto-Ultimate-Ninja-Storm-Connections-base-v0.ipa
+          path: ${{ runner.temp }}/naruto-output/Naruto-Ultimate-Ninja-Storm-Connections-updated-with-DLC.ipa
           if-no-files-found: warn
           compression-level: 0
           retention-days: 7
-      - name: Upload matching RomFS IMG
+      - name: Upload matching updated RomFS IMG
         if: always() && steps.img.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
@@ -147,7 +147,7 @@ jobs:
       - name: Report incomplete outputs after uploads
         if: always() && (steps.build.outcome != 'success' || steps.ipa.outcome != 'success' || steps.img.outcome != 'success')
         run: |
-          echo "::error::Naruto base IPA/IMG build or verification was incomplete; any valid outputs were uploaded."
+          echo "::error::Naruto updated IPA/IMG build or verification was incomplete; any valid outputs were uploaded."
           exit 1
       - name: Upload shader-capture diagnostics
         if: always()
