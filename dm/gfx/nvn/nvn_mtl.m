@@ -28080,6 +28080,24 @@ static void copy_t2b(const p_copy_b2t *c, uint32_t size) {
     if (!t) return;
     if (nvn_fmt_bc((uint32_t)c->tex->d.format) && !mtl_fmt_block_bc(t.pixelFormat)) { RED_ONCE(52, "no BC: texture→buffer copy of a BC texture (format %#x) stored decompressed / as ASTC is not done (the bytes would not be BC blocks)", c->tex->d.format); return; }
     unsigned level = c->has_view && c->view.set_levels ? c->view.base_level : 0, layer0 = c->has_view && c->view.set_layers ? c->view.min_layer : 0;
+    // NVN permits extra mip levels beyond the dimensions' natural chain; those
+    // levels are all 1x1. Metal drops them when creating the texture. With the
+    // no-BC fallback, keep the final 1x1 upload instead of dropping the whole
+    // buffer-to-texture copy. Only remap an excess level when its region fits
+    // inside the actual final Metal mip; never clamp an arbitrary out-of-range
+    // upload or affect native compressed textures.
+    if (no_bc() && nvn_fmt_bc(c->tex->d.format) && t.mipmapLevelCount &&
+        level >= t.mipmapLevelCount && c->r.xoffset >= 0 && c->r.yoffset >= 0 &&
+        c->r.width > 0 && c->r.height > 0) {
+        NSUInteger last = t.mipmapLevelCount - 1;
+        NSUInteger mw = MAX(t.width >> last, 1ul), mh = MAX(t.height >> last, 1ul);
+        if ((NSUInteger)c->r.xoffset + (NSUInteger)c->r.width <= mw &&
+            (NSUInteger)c->r.yoffset + (NSUInteger)c->r.height <= mh) {
+            static int once;
+            if (!once++) MLOG("no BC: excess 1x1 buffer-to-texture mip uploads are mapped to Metal's final mip (first case)");
+            level = (unsigned)last;
+        }
+    }
     if (level == 0) ua_before_read(c->tex, t);
     int bw, bh, bpb = nvn_fmt_bpb(c->tex->d.format, &bw, &bh);
     if (!tex_level_ok(t, level, "texture-to-buffer copy")) return;
