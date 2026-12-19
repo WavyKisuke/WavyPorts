@@ -3349,6 +3349,7 @@ static void compressed_impl(const compressed_args *a) {
         // the byte count must match the data given; an allocation with no data has no bytes to count, whatever size it names
         if ((a->data || S.unpack_buf.obj) && layer * a->d != (size_t)a->size) { gl_error(GL_INVALID_VALUE); return; }
         const void *data = a->data;
+        void *decoded_data = NULL;
         if (S.unpack_buf.obj && !unpack_resolve(a->data, (size_t)a->size, &data)) return;
         if (fallback_fmt != compressed_fmt && data) {
             size_t dp = (size_t)a->w * g_fmt[fallback_fmt].bytes;
@@ -3366,30 +3367,31 @@ static void compressed_impl(const compressed_args *a) {
                 memcpy(decoded + (size_t)k * dl, one, dl); free(one);
             }
             if (!ok) { free(decoded); RED1("BC texture decode failed for format %#x (%dx%dx%d)", a->format, a->w, a->h, a->d); return; }
-            data = decoded; f = fallback_fmt; pitch = dp; rows = (size_t)a->h; layer = dl;
+            decoded_data = decoded; data = decoded_data; f = fallback_fmt; pitch = dp; rows = (size_t)a->h; layer = dl;
         } else if (fallback_fmt != compressed_fmt) { f = fallback_fmt; pitch = (size_t)a->w * g_fmt[f].bytes; rows = (size_t)a->h; layer = pitch * rows; }
         if (!a->dsa) t = bound_tex(target);
-        if (!t) { gl_error(GL_INVALID_OPERATION); return; }
+        if (!t) { free(decoded_data); gl_error(GL_INVALID_OPERATION); return; }
         if (!a->sub) {
-            if (t->slevels) { gl_error(GL_INVALID_OPERATION); return; }
+            if (t->slevels) { free(decoded_data); gl_error(GL_INVALID_OPERATION); return; }
             // All levels in a complete array have the same layer count.
             if (a->level && (t->made || t->defined) && (t->d != (uint32_t)a->d || t->fmt != f ||
-                umax(1, t->w >> a->level) != (uint32_t)a->w || umax(1, t->h >> a->level) != (uint32_t)a->h)) { gl_error(GL_INVALID_OPERATION); return; }
+                umax(1, t->w >> a->level) != (uint32_t)a->w || umax(1, t->h >> a->level) != (uint32_t)a->h)) { free(decoded_data); gl_error(GL_INVALID_OPERATION); return; }
             void *copy = NULL;
             if (data && a->size) { size_t n = layer * (size_t)a->d; copy = zalloc(n); memcpy(copy, data, n); }
-            if (fallback_fmt != compressed_fmt && data != a->data && !S.unpack_buf.obj) free((void *)data);
+            free(decoded_data);
             tex_image(t, target, a->level, a->format, f, a->w, a->h, a->d, copy, pitch);
             return;
         }
         level_t *l = &t->pend[face][a->level];
         int have = t->slevels ? a->level < t->slevels : (t->defined >> a->level & 1) || l->w || (t->made && a->level < t->levels);   // a cube face may be given before the others
-        if (t->fmt != f || !have) { gl_error(GL_INVALID_OPERATION); return; }
+        if (t->fmt != f || !have) { free(decoded_data); gl_error(GL_INVALID_OPERATION); return; }
         uint32_t w = umax(1, t->w >> a->level), h = umax(1, t->h >> a->level);
-        if (a->x < 0 || a->y < 0 || a->z < 0 || (uint64_t)a->x + a->w > w || (uint64_t)a->y + a->h > h || (uint64_t)a->z + a->d > (arr ? t->d : 1)) { gl_error(GL_INVALID_VALUE); return; }
+        if (a->x < 0 || a->y < 0 || a->z < 0 || (uint64_t)a->x + a->w > w || (uint64_t)a->y + a->h > h || (uint64_t)a->z + a->d > (arr ? t->d : 1)) { free(decoded_data); gl_error(GL_INVALID_VALUE); return; }
+        const fmt_t *cm = &g_fmt[compressed_fmt];
+        if (a->x % cm->bw || a->y % cm->bh || (a->w % cm->bw && a->x + a->w != w) || (a->h % cm->bh && a->y + a->h != h)) { free(decoded_data); gl_error(GL_INVALID_OPERATION); return; }
         const fmt_t *m = &g_fmt[f];
-        if (a->x % m->bw || a->y % m->bh || (a->w % m->bw && a->x + a->w != w) || (a->h % m->bh && a->y + a->h != h)) { gl_error(GL_INVALID_OPERATION); return; }
-        if (!a->w || !a->h || !a->d) return;
-        if (!data) { gl_error(GL_INVALID_VALUE); return; }
+        if (!a->w || !a->h || !a->d) { free(decoded_data); return; }
+        if (!data) { free(decoded_data); gl_error(GL_INVALID_VALUE); return; }
         // Before the Metal texture is made, the bytes go into the level's pending copy: making it here would fix its level count at the levels given so far, and a
         // level given afterwards (allocate and fill level 0, then level 1, ...) would be dropped. glTexStorage storage has all its levels: made now
         if (!t->made && !t->slevels && l->w == w && l->h == h) {
@@ -3397,14 +3399,14 @@ static void compressed_impl(const compressed_args *a) {
             size_t ll = l->pitch * fmt_rows(f, h), off = (size_t)(a->y / m->bh) * l->pitch + (size_t)(a->x / m->bw) * m->bytes;
             for (GLsizei k = 0; k < a->d; k++) for (size_t r = 0; r < rows; r++)
                 memcpy((uint8_t *)l->data + (size_t)(a->z + k) * ll + off + r * l->pitch, (const uint8_t *)data + k * layer + r * pitch, pitch);
-            if (fallback_fmt != compressed_fmt && data != a->data && !S.unpack_buf.obj) free((void *)data);
+            free(decoded_data);
             return;
         }
-        if (!t->made && !tex_make(t, 0)) return;
-        if (!t->tex || a->level >= t->levels) { gl_error(GL_INVALID_OPERATION); return; }
+        if (!t->made && !tex_make(t, 0)) { free(decoded_data); return; }
+        if (!t->tex || a->level >= t->levels) { free(decoded_data); gl_error(GL_INVALID_OPERATION); return; }
         for (GLsizei k = 0; k < a->d; k++)
             tex_write(t, arr ? a->z + k : face, a->level, a->x, a->y, 0, a->w, a->h, (const uint8_t *)data + k * layer, pitch);
-        if (fallback_fmt != compressed_fmt && data != a->data && !S.unpack_buf.obj) free((void *)data);
+        free(decoded_data);
     }
 }
 static void compressed_call(compressed_args a) { ((void (*)(const compressed_args *))(const void *)compressed_impl_bs)(&a); }
