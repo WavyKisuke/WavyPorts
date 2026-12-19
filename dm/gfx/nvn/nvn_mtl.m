@@ -5224,6 +5224,18 @@ static int no_bc(void) {
     return v;
 }
 static int bc_unpack(uint32_t nvn_fmt, uint32_t *pf, int *bpp) { return no_bc() && nvn_bc_unpacked(nvn_fmt, pf, bpp); }
+// Force the BC1–BC3 fallback through the reference CPU decoder when requested. This
+// deliberately disables both ASTC transcoding (selected separately by DM_NO_BC_ASTC)
+// and the bcd GPU decoder, so the upload uses nvn_bc_decode after CPU deswizzling.
+static int bc_cpu_decode(uint32_t f) {
+    static int v = -1;
+    if (v < 0) {
+        const char *e = getenv("DM_NO_BC_CPU");
+        v = e && (!strcmp(e, "all") || !strcmp(e, "bc1-3") || !strcmp(e, "1"));
+        if (v) MLOG("no BC: DM_NO_BC_CPU enabled for BC1–3; using CPU deswizzle + nvn_bc_decode");
+    }
+    return v && f >= 0x41 && f <= 0x48;
+}
 // No BC: BC1, BC2 and BC3 are stored as ASTC 4x4 (8 bits per texel, a quarter of RGBA8) by transcoding every BC block into one ASTC block at upload (nvn_bc2astc.h, bc2astc_core.h; GPU kernel `bca`). BC7 is optionally transcoded to ASTC 4x4 on the CPU; BC4 / BC5 / BC6H and 3D textures stay decompressed.
 // DM_NO_BC_ASTC=all (default) | bc1 (BC1 only) | 0 (everything decompressed to RGBA8, the A/B reference). BC3 alpha carries real data in some games and ASTC keeps four alpha levels per block (about 30 dB), so a game profile can list
 // the packaged BC3 textures that stay RGBA8 (dm/games/<id>/bc3_keep_rgba8.tsv, written by tests/bench_bc2astc_dread.c, keyed by nvn_texkey of their storage); DM_NO_BC_ASTC_KEEP=0 ignores the list (A/B)
@@ -6274,7 +6286,7 @@ static id<MTLTexture> pkg_upload_(const tex_t *t, uint64_t *stamp, id<MTLTexture
     }
     g_bp_up_bytes += total;
     void *mb; uint64_t mo;
-    int gdec = unp && !sparse && t->d.target != 2 && bcd_fmt(t->d.format) && bcd_pso();   // BC1–5 without BC: GPU deswizzle + GPU decompression
+    int gdec = unp && !bc_cpu_decode((uint32_t)t->d.format) && !sparse && t->d.target != 2 && bcd_fmt(t->d.format) && bcd_pso();   // BC1–5 normally use GPU decompression; DM_NO_BC_CPU routes BC1–3 through nvn_bc_decode on the CPU
     int gast = astc && akind != 7 && !sparse && bca_pso();   // BC1–3 as ASTC: GPU deswizzle + GPU transcoding
     size_t ctotal = 0, abase = 0, atotal = 0;   // Staging size of the compressed blocks (with GPU decompression / transcoding the staging area holds compressed blocks; the transcoded blocks follow at abase)
     if (gast) for (unsigned l = 0; l < d.mipmapLevelCount; l++) { uint32_t w = MAX(t->d.width >> l, 1u), h = MAX(t->d.height >> l, 1u); ctotal += (size_t)((w + bw - 1) / bw) * bpb * ((h + bh - 1) / bh) * layers; atotal += (size_t)((w + 3) / 4) * ((h + 3) / 4) * 16 * layers; }
