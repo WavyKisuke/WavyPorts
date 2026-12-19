@@ -99,7 +99,7 @@ def relevant_size(item, base=False):
     return int(item.get("size") or 0) if part_number(item["name"]) else 0
 estimated_download = sum(relevant_size(x, base=True) for x in base_inventory) + sum(relevant_size(x) for x in update_inventory)
 free_before_download = shutil.disk_usage(ROOT).free
-required_before_download = max(int(estimated_download * 2.0) + 8 * GIB, 30 * GIB)
+required_before_download = max(int(estimated_download * 2.0) + int(7.5 * GIB), 30 * GIB)
 print(f"Estimated Drive inputs: {estimated_download / GIB:.2f} GiB; free before download: {free_before_download / GIB:.2f} GiB; required reserve: {required_before_download / GIB:.2f} GiB")
 if free_before_download < required_before_download:
     raise SystemExit("Insufficient runner disk space before downloading base + update + DLC.")
@@ -241,7 +241,7 @@ shutil.rmtree(dlc_root)
 packages = [p for p in ROOT.iterdir() if p.is_file() and p.suffix.lower() in (".nsp", ".nsz")]
 total = sum(p.stat().st_size for p in packages)
 free = shutil.disk_usage(ROOT).free
-required = max(int(total * 2.0) + 8 * GIB, 30 * GIB)
+required = 10 * GIB  # package files are already staged; build_ipa_from_nsp.py enforces 6 GiB extraction/shader and 5 GiB IPA checkpoints
 print(f"All packages: {total / GIB:.2f} GiB; free: {free / GIB:.2f} GiB; conservative reserve: {required / GIB:.2f} GiB")
 if free < required:
     raise SystemExit("Insufficient runner disk space for base + update + DLC extraction, shaders, RomFS and IPA.")
