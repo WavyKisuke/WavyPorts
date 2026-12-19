@@ -121,7 +121,8 @@ jobs:
           ls -lh "$IPA" "$RUNNER_TEMP/naruto-output/RomFS.img" 2>/dev/null || true
           df -h "$RUNNER_TEMP"
       - name: Upload updated Naruto IPA
-        if: always() && steps.ipa.outcome == 'success'
+        # Preserve a generated IPA even when a later verification check fails.
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: Naruto-Ultimate-Ninja-Storm-Connections-updated-DLC-IPA
@@ -130,11 +131,15 @@ jobs:
           compression-level: 0
           retention-days: 7
       - name: Upload matching updated RomFS IMG
-        if: always() && steps.img.outcome == 'success'
+        # The verifier moves a valid IMG to naruto-output. If verification fails
+        # before that move, still preserve the generated IMG from the build tree.
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: Naruto-Ultimate-Ninja-Storm-Connections-updated-DLC-RomFS-IMG
-          path: ${{ runner.temp }}/naruto-output/RomFS.img
+          path: |
+            ${{ runner.temp }}/naruto-output/RomFS.img
+            ${{ runner.temp }}/naruto-build/**/extract/v*/RomFS.img
           if-no-files-found: warn
           compression-level: 0
           retention-days: 7
