@@ -21,7 +21,7 @@ static int failed;
 static id<MTLTexture> new_astc(void) {
     MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatASTC_4x4_LDR width:8 height:8 mipmapped:NO];
     d.usage = MTLTextureUsageShaderRead | MTLTextureUsagePixelFormatView; d.storageMode = MTLStorageModePrivate;
-    id<MTLTexture> t = [g_dev newTextureWithDescriptor:d]; res_add(t); return t;
+    id<MTLTexture> t = [g_dev newTextureWithDescriptor:d]; if (!t) { fprintf(stderr, "could not allocate ASTC test texture\n"); exit(1); } res_add(t); return t;
 }
 static void wait_uploads(void) { for (int i = 0; i < 2000 && atomic_load(&g_up_pending); i++) usleep(1000); }
 static void read_back(id<MTLTexture> t, uint8_t out[64]) {   // 2x2 ASTC blocks = 64 bytes
