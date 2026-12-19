@@ -28325,6 +28325,9 @@ static void copy_b2t(const p_copy_b2t *c, uint32_t size) {
         char p[1024]; snprintf(p, sizeof p, "%s/F%llu_c3d_%llu.bin", dd, (unsigned long long)atomic_load(&g_cur_frame), (unsigned long long)c->tex->serial);
         FILE *f = fopen(p, "wb"); if (f) { fwrite((const uint8_t *)sb.contents + mo, 1, img * nz, f); fclose(f); } } }
     uint32_t upf; int ubpp;
+    if (is_astc4(t.pixelFormat) || bc_unpack(c->tex->d.format, &upf, &ubpp)) {
+        gsb_store_buf(c->tex, level, layer0 + (unsigned)c->r.zoffset, (unsigned)nz, &c->r, sb.gpuAddress + mo, row, img);
+    }
     if (is_astc4(t.pixelFormat) && nvn_fmt_bc((uint32_t)c->tex->d.format)) {   // No BC, BC1–3 stored as ASTC: the blocks in the source are transcoded on the CPU into a temporary buffer, then copied block-wise
         const uint8_t *src = [sb contents];
         if (!src) { RED_ONCE(49, "no BC: the CPU cannot read the source buffer of a buffer→texture copy"); return; }
@@ -28629,8 +28632,12 @@ static void draw_tex(const p_draw_tex *c) {
 // turns pairs off, for an A/B test
 static int bcp_on(void) {
     static int on = -1;
-    // No BC (A15 / A16 ...): the compressed side is stored as ASTC or decompressed, so its bytes are not the game's blocks and a pair cannot copy between the sides (open: transcoding them; no-bc fork)
-    if (on < 0) { const char *e = getenv("DM_NVN_BC_ALIAS"); on = !(e && !strcmp(e, "0")) && !no_bc(); if (!on) MLOG("DM_NVN_BC_ALIAS=0: textures aliasing compressed ones are written alone (diagnostic)"); }
+    if (on < 0) {
+        const char *e = getenv("DM_NVN_BC_ALIAS");
+        on = !(e && !strcmp(e, "0"));
+        if (!on)
+            MLOG("DM_NVN_BC_ALIAS=0: textures aliasing compressed ones are written alone (diagnostic)");
+    }
     return on;
 }
 // A texture's side of a pair: its bytes a texel or a block (8 or 16), negated for a BC format; 0 for none
