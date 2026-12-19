@@ -28831,14 +28831,6 @@ static void bcp_after_to(const tex_t *t, const tex_t *op, unsigned level, unsign
     }
     bcp_geo g;
     if (first >= end || !bcp_geom(m, level, bx, by, nx, ny, om, level, bx, by, &g) || !g.img) return;
-    if (no_bc()) {
-        if (to_bc) {
-            gsb_store(t, m, level, first, (unsigned)(end - first), r);
-            NvPkg *pk = pkg_shared(&o);
-            if (pk) pk->dirty = 1;
-        }
-        return;
-    }
     for (unsigned s = first; s < end; s++)
         if (!bcp_blocks(m, level, s, bx, by, nx, ny, om, level, s, bx, by)) return;
     if (!r && m.mipmapLevelCount == 1 && om.mipmapLevelCount == 1) bcp_mark(m, om);
