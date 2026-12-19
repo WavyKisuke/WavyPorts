@@ -14,7 +14,8 @@ jobs:
       GAME_TITLE_ID: "01005A20190A6000"
       GOOGLE_DRIVE_FOLDER_ID: "1MW2bFVdxf0IGrzWESEWr5JzW-M_KUCY4"
       PYTHONUNBUFFERED: "1"
-      DM_NO_BC_ASTC: "all"
+      DM_NO_BC_ASTC: "0"
+      DM_NO_BC_CPU: "bc1-3"
       DMSH_TARGETS: "ios"
       DM_NVN_GL_CAPTURE: "1"
     steps:
@@ -175,7 +176,7 @@ jobs:
           PY
       - name: Write A14 no-BC runtime settings
         run: |
-          printf '%s\n' 'DM_NO_BC_ASTC=all' > "$RUNNER_TEMP/naruto-env.txt"
+          printf '%s\n' 'DM_NO_BC_ASTC=0' 'DM_NO_BC_CPU=bc1-3' > "$RUNNER_TEMP/naruto-env.txt"
       - name: Build iPhone IPA with RomFS kept separate
         id: build
         continue-on-error: true
