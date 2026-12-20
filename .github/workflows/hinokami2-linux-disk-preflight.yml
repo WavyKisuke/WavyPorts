@@ -70,3 +70,45 @@ jobs:
           fi
 
           echo "Disk preflight passed. This confirms free capacity only; it does not run game extraction."
+
+      - name: Install Linux NativeAOT prerequisites
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install --yes clang zlib1g-dev
+
+      - name: Set up .NET 10 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Compile and verify the Linux NSP extractor
+        shell: bash
+        run: |
+          set -euo pipefail
+          OUT="$RUNNER_TEMP/nx-extract-linux"
+          mkdir -p "$OUT"
+
+          dotnet publish dm/tools/nx_extract/nx_extract.csproj \
+            --configuration Release \
+            --runtime linux-x64 \
+            --self-contained true \
+            --output "$OUT"
+
+          EXPECTED="$(python3 - <<'PY'
+          import hashlib
+          from pathlib import Path
+          root = Path("dm/tools/nx_extract")
+          data = (root / "Program.cs").read_bytes() + (root / "nx_extract.csproj").read_bytes()
+          print(hashlib.sha256(data).hexdigest()[:16])
+          PY
+          )"
+          ACTUAL="$("$OUT/nx_extract" --source-sha)"
+          echo "Expected source fingerprint: $EXPECTED"
+          echo "Linux extractor fingerprint: $ACTUAL"
+          test "$ACTUAL" = "$EXPECTED"
+
+          file "$OUT/nx_extract"
+          ldd "$OUT/nx_extract" || true
+          echo "Linux NativeAOT extractor compiled and its embedded source fingerprint matches the repository."
+          df -h "$RUNNER_TEMP"
