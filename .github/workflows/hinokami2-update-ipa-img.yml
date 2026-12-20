@@ -271,9 +271,8 @@ jobs:
           TRANSFER="$RUNNER_TEMP/transfer"
           mkdir -p "$TRANSFER"
           gh release download "$STORAGE_TAG" --repo WavyKisuke/Ports --pattern 'Hinokami2-build.tar.zst.part-*' --dir "$TRANSFER"
-          shopt -s nullglob
-          PARTS=("$TRANSFER"/Hinokami2-build.tar.zst.part-*)
-          if [ ! -e "$PARTS" ]; then echo "::error::No transfer archive parts found."; exit 1; fi
+          PART_COUNT="$(find "$TRANSFER" -maxdepth 1 -type f -name 'Hinokami2-build.tar.zst.part-*' | wc -l | tr -d ' ')"
+          if [ "$PART_COUNT" -eq 0 ]; then echo "::error::No transfer archive parts found."; exit 1; fi
           cat "$TRANSFER"/Hinokami2-build.tar.zst.part-* | zstd -d -c | tar -xf - -C "$RUNNER_TEMP"
           BUILD="$RUNNER_TEMP/0100AD80208A8000_build"
           test -s "$BUILD/extract/v1114112/ExeFS/main"
