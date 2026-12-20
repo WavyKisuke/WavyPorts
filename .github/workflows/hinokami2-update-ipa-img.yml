@@ -317,7 +317,7 @@ jobs:
           path: ${{ runner.temp }}/output/Hinokami2-v1114112.ipa
           if-no-files-found: ignore
           compression-level: 0
-          retention-days: 14
+          retention-days: 90
 
       - name: Upload matching RomFS IMG independently
         if: always()
@@ -327,7 +327,7 @@ jobs:
           path: ${{ runner.temp }}/0100AD80208A8000_build/extract/v1114112/RomFS.img
           if-no-files-found: ignore
           compression-level: 0
-          retention-days: 14
+          retention-days: 90
 
       - name: Final disk report
         if: always()
