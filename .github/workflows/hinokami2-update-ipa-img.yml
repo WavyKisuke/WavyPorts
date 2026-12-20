@@ -232,7 +232,7 @@ jobs:
               report = listed.stdout + listed.stderr
               if listed.returncode:
                   raise SystemExit(f"Could not inspect DLC package {package.name}:\n{report}")
-              ids = sorted(set(re.findall(r"(?im)^content AddOnContent ([0-9a-f]{16})\\s", report)))
+              ids = sorted(set(re.findall(r"(?im)^content AddOnContent ([0-9a-f]{16})\s", report)))
               if not ids:
                   raise SystemExit(f"{package.name} contains no AddOnContent title ID; refusing to guess its DLC identity.\n{report}")
               for tid in ids:
