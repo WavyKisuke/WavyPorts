@@ -345,7 +345,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: Hinokami2-v1114112-IPA
-          path: ${{ runner.temp }}/output/Hinokami2-base-v0.ipa
+          path: ${{ runner.temp }}/output/Hinokami2-v1114112.ipa
           if-no-files-found: warn
           compression-level: 0
           retention-days: 7
