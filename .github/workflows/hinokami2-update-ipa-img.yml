@@ -169,7 +169,7 @@ jobs:
 
       - name: Download and validate DLC ZIP
         env:
-          HINOKAMI2_DLC_ZIP_URL: ${{ secrets.HINOKAMI2_DLC_ZIP_URL }}
+          HINOKAMI2_DLC_ZIP_URL: "https://ts.buzzheavier.com/d/yrgh5jcpukzs?v=4oM3yWWevn444_Q5LjrUcp-QLBh9LVeYe36jCuf2aPGAmUEwb5rkT506pzcwOTqLwLkjP-Xh3SFfV9sVUsBRY1C5AP2Bta8doCcnmZ25OFSFKZwbETVReSnUDT0ZSnWYPMRjU1IaLEz0Gdj_DBEfCuO306pV6fqq5HJVMpe6FAz3w5HzkKyL5gvwGAZ5GtHAgy1tpjFZLnt-6Z89loOpbcYb89ImVbiCmYVM4veq-Z3O0LeaL6h32Ns1XNoBJvdCMVjUtLDEu0exaBRca_4LzxfJhyI6ODXDgKV6ejHKfFQs3vFtzNzDqKCAgFYiI1tCkS68Mw"
         shell: bash
         run: |
           set -euo pipefail
