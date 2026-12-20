@@ -282,6 +282,20 @@ jobs:
           du -sh "$BUILD" "$BUILD/extract/v1114112/RomFS.img"
           df -h "$RUNNER_TEMP"
 
+          # The compressed transfer parts are no longer needed after validation.
+          # Keeping them beside the extracted build consumed space needed by Metal.
+          rm -rf "$TRANSFER"
+          echo "Disk after removing downloaded transfer archive:"
+          df -h "$RUNNER_TEMP"
+
+          FREE_BYTES="$(df -B1 "$RUNNER_TEMP" | awk 'NR==2 {print $4}')"
+          FREE_GIB="$(awk -v b="$FREE_BYTES" 'BEGIN {printf "%.1f", b/1024/1024/1024}')"
+          echo "Free space before Metal compilation: $FREE_GIB GiB"
+          if [ "$FREE_BYTES" -lt $((20 * 1024 * 1024 * 1024)) ]; then
+            echo "::error::macOS runner has less than 20 GiB free before compilation. Stopping before the long shader build."
+            exit 1
+          fi
+
       - name: Build unsigned iOS IPA from updated extracted game
         env:
           PYTHONUNBUFFERED: "1"
@@ -290,8 +304,25 @@ jobs:
           mkdir -p "$RUNNER_TEMP/output"
           "$PYTHON_BIN" scripts/build_ipa_from_nsp.py "$BUILD_DIR" --title-id "$GAME_TITLE_ID" --package "$UPDATE_VERSION" --platform ios --gpu none --allow-other-metal --romfs separate --keep-extracted --out "$RUNNER_TEMP/output/Hinokami2-v1114112.ipa" --progress lines
 
+      - name: Check remaining disk space for shader-cache save
+        id: cache-space
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          df -h "$RUNNER_TEMP"
+          FREE_BYTES="$(df -B1 "$RUNNER_TEMP" | awk 'NR==2 {print $4}')"
+          FREE_GIB="$(awk -v b="$FREE_BYTES" 'BEGIN {printf "%.1f", b/1024/1024/1024}')"
+          echo "Free space before cache save: $FREE_GIB GiB"
+          if [ "$FREE_BYTES" -ge $((20 * 1024 * 1024 * 1024)) ]; then
+            echo "save_cache=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "save_cache=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Skipping shader-cache save to protect the IPA/IMG outputs; less than 20 GiB remains."
+          fi
+
       - name: Save shader cache
-        if: always() && steps.shader-cache.outputs.cache-hit != 'true'
+        if: always() && steps.shader-cache.outputs.cache-hit != 'true' && steps.cache-space.outputs.save_cache == 'true'
         uses: actions/cache/save@v4
         with:
           path: |
