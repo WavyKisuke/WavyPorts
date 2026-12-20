@@ -350,6 +350,12 @@ jobs:
           test -s "$BUILD/extract/v1114112/ExeFS/main"
           test -s "$BUILD/extract/v1114112/ExeFS/main.npdm"
           test -s "$BUILD/extract/v1114112/RomFS.img"
+          AOC_COUNT="$(find "$BUILD/aoc" -maxdepth 1 -type f -name '*.img' 2>/dev/null | wc -l | tr -d ' ')"
+          if [ "$AOC_COUNT" -eq 0 ]; then
+            echo "::error::Prepared build is missing DLC AOC images; refusing to build an IPA without the DLC."
+            exit 1
+          fi
+          echo "Verified $AOC_COUNT DLC AOC image(s) in the transferred build."
           echo "BUILD_DIR=$BUILD" >> "$GITHUB_ENV"
           du -sh "$BUILD" "$BUILD/extract/v1114112/RomFS.img"
           df -h "$RUNNER_TEMP"
