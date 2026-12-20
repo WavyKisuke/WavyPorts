@@ -360,7 +360,7 @@ jobs:
           echo "Disk after removing downloaded transfer archive:"
           df -h "$RUNNER_TEMP"
 
-          FREE_BYTES="$(df -B1 "$RUNNER_TEMP" | awk 'NR==2 {print $4}')"
+          FREE_BYTES="$(df -Pk "$RUNNER_TEMP" | awk 'NR==2 {print $4 * 1024}')"
           FREE_GIB="$(awk -v b="$FREE_BYTES" 'BEGIN {printf "%.1f", b/1024/1024/1024}')"
           echo "Free space before Metal compilation: $FREE_GIB GiB"
           if [ "$FREE_BYTES" -lt $((20 * 1024 * 1024 * 1024)) ]; then
@@ -383,7 +383,7 @@ jobs:
         run: |
           set -euo pipefail
           df -h "$RUNNER_TEMP"
-          FREE_BYTES="$(df -B1 "$RUNNER_TEMP" | awk 'NR==2 {print $4}')"
+          FREE_BYTES="$(df -Pk "$RUNNER_TEMP" | awk 'NR==2 {print $4 * 1024}')"
           FREE_GIB="$(awk -v b="$FREE_BYTES" 'BEGIN {printf "%.1f", b/1024/1024/1024}')"
           echo "Free space before cache save: $FREE_GIB GiB"
           if [ "$FREE_BYTES" -ge $((20 * 1024 * 1024 * 1024)) ]; then
