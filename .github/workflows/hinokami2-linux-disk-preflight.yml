@@ -23,10 +23,11 @@ jobs:
 
           echo "=== Filesystems before cleanup ==="
           df -hT
-          echo "=== /mnt mount before cleanup ==="
+          echo "=== /mnt before cleanup ==="
           df -hT /mnt
 
-          # Remove large preinstalled components not needed for the extraction test.
+          # Remove large preinstalled components not needed for this disk test
+          # or the planned Linux extraction stage.
           sudo rm -rf \
             /usr/share/dotnet \
             /usr/local/lib/android \
@@ -35,17 +36,25 @@ jobs:
             /usr/local/share/powershell \
             /usr/local/share/chromium
 
+          # Docker is not used by the planned extraction workflow.
           if command -v docker >/dev/null 2>&1; then
             sudo docker image prune --all --force || true
+            sudo docker builder prune --all --force || true
           fi
 
+          # Clear package-manager caches; no package installation is needed here.
+          sudo apt-get clean
+          sudo rm -rf /var/lib/apt/lists/*
+
+          # /mnt/work is only a working directory; df below verifies its
+          # actual backing filesystem rather than assuming it is a separate disk.
           sudo mkdir -p /mnt/work
           sudo chown "$USER":"$USER" /mnt/work
           echo "WORK_DIR=/mnt/work" >> "$GITHUB_ENV"
 
           echo "=== Filesystems after cleanup ==="
           df -hT
-          echo "=== /mnt/work filesystem ==="
+          echo "=== Actual filesystem backing /mnt/work ==="
           df -hT /mnt/work
 
           FREE_BYTES="$(df -B1 /mnt/work | awk 'NR==2 {print $4}')"
@@ -53,11 +62,11 @@ jobs:
           REQUIRED_BYTES=$((31 * 1024 * 1024 * 1024))
 
           echo "Available space on /mnt/work: ${FREE_GIB} GiB"
-          echo "Required minimum for the next extraction design: 31 GiB"
+          echo "Temporary minimum for the current extraction design: 31 GiB"
 
           if [ "$FREE_BYTES" -lt "$REQUIRED_BYTES" ]; then
-            echo "::error::Hosted Linux runner has only ${FREE_GIB} GiB free on /mnt/work; at least 31 GiB is required for the current storage plan."
+            echo "::error::Hosted Linux runner has only ${FREE_GIB} GiB free on the filesystem backing /mnt/work; at least 31 GiB is required by this temporary preflight threshold."
             exit 1
           fi
 
-          echo "Disk preflight passed. This confirms capacity only; it does not run game extraction."
+          echo "Disk preflight passed. This confirms free capacity only; it does not run game extraction."
