@@ -1,4 +1,4 @@
-name: Hinokami 2 update IPA and IMG
+name: Hinokami 2 Linux extraction + macOS IPA and IMG
 
 on:
   workflow_dispatch:
@@ -7,369 +7,329 @@ permissions:
   contents: read
 
 concurrency:
-  group: hinokami2-update-ipa-img
+  group: hinokami2-linux-macos-build
   cancel-in-progress: false
 
+env:
+  GAME_TITLE_ID: "0100AD80208A8000"
+  GOOGLE_DRIVE_FOLDER_ID: "1fn8tAJ2813_Yv09Ug4Fsz9nhdDvPope0"
+  HINOKAMI2_UPDATE_URL: "https://vikingfile.com/d/gV8YXLReqs/Demon%20Slayer%20Kimetsu%20No%20Yaiba%20The%20Hinokami%20Chronicles%202%20%5B0100AD80208A8800%5D%5Bv1114112%5D%28axekin.com%29.nsp"
+  UPDATE_VERSION: "v1114112"
+  DM_NO_BC_ASTC: "all"
+  DMSH_TARGETS: "ios"
+
 jobs:
-  build:
-    name: Build Hinokami 2 update IPA and IMG
-    runs-on: xcode-27
+  prepare:
+    name: Linux — download, merge and extract updated game
+    runs-on: ubuntu-latest
     timeout-minutes: 360
-    env:
-      GAME_TITLE_ID: "0100AD80208A8000"
-      GOOGLE_DRIVE_FOLDER_ID: "1fn8tAJ2813_Yv09Ug4Fsz9nhdDvPope0"
-      HINOKAMI2_UPDATE_URL: "https://vikingfile.com/d/gV8YXLReqs/Demon%20Slayer%20Kimetsu%20No%20Yaiba%20The%20Hinokami%20Chronicles%202%20%5B0100AD80208A8800%5D%5Bv1114112%5D%28axekin.com%29.nsp"
-      DM_NO_BC_ASTC: "all"
-      # This is an iPhone-only IPA. Keep the Mac-side Metal compile disabled;
-      # dmsh_build.py still emits the shared MSL/reflection data needed by iOS.
-      # Avoiding the unused Mac metallibs saves about 5.8 GiB on this runner.
-      DMSH_TARGETS: "ios"
+    outputs:
+      storage_tag: ${{ steps.stage.outputs.storage_tag }}
     steps:
-      - name: Check out no-BC source
+      - name: Check out repository
         uses: actions/checkout@v4
         with:
           persist-credentials: false
 
-      # Restore the offline shader compiler cache before the build. The build script
-      # keeps the persistent CAS and finished iOS libraries under <id>_build/shader/.
-      - name: Restore Hinokami 2 shader cache
+      - name: Reclaim Linux disk space
+        shell: bash
+        run: |
+          set -euo pipefail
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/powershell /usr/local/share/chromium
+          if command -v docker >/dev/null 2>&1; then
+            sudo docker image prune --all --force || true
+            sudo docker builder prune --all --force || true
+          fi
+          sudo apt-get clean
+          sudo rm -rf /var/lib/apt/lists/*
+          sudo mkdir -p /mnt/work
+          sudo chown "$USER":"$USER" /mnt/work
+          FREE="$(df -B1 /mnt/work | awk 'NR==2 {print $4}')"
+          GIB="$(awk -v b="$FREE" 'BEGIN {printf "%.2f", b/1024/1024/1024}')"
+          echo "Available on /mnt/work: $GIB GiB"
+          if [ "$FREE" -lt $((31 * 1024 * 1024 * 1024)) ]; then
+            echo "::error::At least 31 GiB is required; found $GIB GiB."
+            exit 1
+          fi
+
+      - name: Install Linux prerequisites
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install --yes clang zlib1g-dev zstd curl
+
+      - name: Set up .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Compile and fingerprint Linux nx_extract
+        shell: bash
+        run: |
+          set -euo pipefail
+          OUT="$RUNNER_TEMP/nx-extract-linux"
+          mkdir -p "$OUT"
+          dotnet publish dm/tools/nx_extract/nx_extract.csproj --configuration Release --runtime linux-x64 --self-contained true --output "$OUT"
+          EXPECTED="$(python3 - <<'PY'
+          import hashlib
+          from pathlib import Path
+          p=Path("dm/tools/nx_extract")
+          print(hashlib.sha256((p/"Program.cs").read_bytes()+(p/"nx_extract.csproj").read_bytes()).hexdigest()[:16])
+          PY
+          )"
+          ACTUAL="$("$OUT/nx_extract" --source-sha)"
+          echo "Expected: $EXPECTED; compiled: $ACTUAL"
+          test "$EXPECTED" = "$ACTUAL"
+          file "$OUT/nx_extract"
+          ldd "$OUT/nx_extract" || true
+          echo "NX_EXTRACT=$OUT/nx_extract" >> "$GITHUB_ENV"
+
+      - name: Set up Google Drive API client
+        run: |
+          python3 -m venv "$RUNNER_TEMP/drive-venv"
+          "$RUNNER_TEMP/drive-venv/bin/python" -m pip install --upgrade pip google-api-python-client google-auth
+          echo "DRIVE_PY=$RUNNER_TEMP/drive-venv/bin/python" >> "$GITHUB_ENV"
+
+      - name: Download and merge the 100 base parts and prod.keys
+        env:
+          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          "$DRIVE_PY" - "$RUNNER_TEMP/input" <<'PYCODE'
+          import json, os, re, sys, shutil
+          from google.oauth2 import service_account
+          from googleapiclient.discovery import build
+          from googleapiclient.http import MediaIoBaseDownload
+          folder=os.environ["GOOGLE_DRIVE_FOLDER_ID"]
+          raw=os.environ.get("GOOGLE_SERVICE_ACCOUNT_JSON","")
+          if not raw: raise SystemExit("Missing GOOGLE_SERVICE_ACCOUNT_JSON secret")
+          try: info=json.loads(raw)
+          except json.JSONDecodeError as e: raise SystemExit(f"Invalid service-account JSON: {e}")
+          creds=service_account.Credentials.from_service_account_info(info,scopes=["https://www.googleapis.com/auth/drive.readonly"])
+          api=build("drive","v3",credentials=creds,cache_discovery=False)
+          entries=[]; token=None
+          while True:
+              page=api.files().list(q=f"'{folder}' in parents and trashed = false",pageSize=1000,pageToken=token,fields="nextPageToken,files(id,name,size)",supportsAllDrives=True,includeItemsFromAllDrives=True).execute()
+              entries.extend(page.get("files",[])); token=page.get("nextPageToken")
+              if not token: break
+          parts={}; keys=[]
+          for x in entries:
+              m=re.fullmatch(r"Hinokami2\.part(\d{3})",x.get("name",""),re.I)
+              if m:
+                  n=int(m.group(1))
+                  if n in parts: raise SystemExit(f"Duplicate part {n:03d}")
+                  parts[n]=x
+              if x.get("name","").lower()=="prod.keys": keys.append(x)
+          want=set(range(1,101))
+          if set(parts)!=want: raise SystemExit(f"Expected Hinokami2.part001-part100; missing={sorted(want-set(parts))}, extra={sorted(set(parts)-want)}")
+          if len(keys)!=1: raise SystemExit(f"Expected one prod.keys, found {len(keys)}")
+          out=sys.argv[1]; os.makedirs(out,exist_ok=True)
+          expected=sum(int(parts[n].get("size") or 0) for n in want)
+          if expected<=0 or any(int(parts[n].get("size") or 0)<=0 for n in want): raise SystemExit("Drive did not report all part sizes")
+          free=shutil.disk_usage(out).free
+          if free<expected+8*1024**3: raise SystemExit(f"Insufficient disk: need {(expected+8*1024**3)/2**30:.1f} GiB, have {free/2**30:.1f} GiB")
+          dest=os.path.join(out,"Hinokami2-base-v0.nsp"); total=0
+          with open(dest,"wb") as f:
+              for n in range(1,101):
+                  x=parts[n]; start=f.tell()
+                  req=api.files().get_media(fileId=x["id"],supportsAllDrives=True)
+                  dl=MediaIoBaseDownload(f,req,chunksize=16*1024*1024); done=False
+                  while not done:
+                      status,done=dl.next_chunk(num_retries=5)
+                      if status: print(f'{x["name"]}: {status.progress():.0%}',flush=True)
+                  got=f.tell()-start; size=int(x["size"])
+                  if got!=size: raise SystemExit(f'{x["name"]} size mismatch: {got} != {size}')
+                  total+=got
+          if total!=expected or os.path.getsize(dest)!=expected: raise SystemExit("Merged NSP size check failed")
+          req=api.files().get_media(fileId=keys[0]["id"],supportsAllDrives=True)
+          with open(os.path.join(out,"prod.keys"),"wb") as f:
+              dl=MediaIoBaseDownload(f,req,chunksize=1024*1024); done=False
+              while not done: _,done=dl.next_chunk(num_retries=5)
+          if os.path.getsize(os.path.join(out,"prod.keys"))==0: raise SystemExit("prod.keys is empty")
+          print(f"Base merged and verified: {total:,} bytes; prod.keys downloaded.")
+          PYCODE
+
+      - name: Download and validate update v1114112
+        shell: bash
+        run: |
+          set -euo pipefail
+          UPDATE="$RUNNER_TEMP/input/Hinokami2-update-v1114112.nsp"
+          curl --fail --location --retry 5 --retry-all-errors --retry-delay 10 --connect-timeout 30 --user-agent "Mozilla/5.0 (compatible; GitHubActions/1.0)" --output "$UPDATE" "$HINOKAMI2_UPDATE_URL"
+          test -s "$UPDATE"
+          python3 - "$UPDATE" <<'PY'
+          import os,sys
+          p=sys.argv[1]; n=os.path.getsize(p)
+          with open(p,"rb") as f: magic=f.read(4)
+          print(f"Update bytes={n:,}; header={magic!r}")
+          if n<3_000_000_000: raise SystemExit("Update download is unexpectedly small")
+          if magic!=b"PFS0": raise SystemExit("VikingFile response is not a raw NSP (PFS0 header missing)")
+          PY
+
+      - name: Extract updated game as a build-folder input
+        shell: bash
+        run: |
+          set -euo pipefail
+          BUILD="/mnt/work/$GAME_TITLE_ID"_build
+          VERSION="$BUILD/extract/$UPDATE_VERSION"
+          mkdir -p "$VERSION"
+          "$NX_EXTRACT" "$RUNNER_TEMP/input/prod.keys" "$RUNNER_TEMP/input/Hinokami2-base-v0.nsp" "$RUNNER_TEMP/input/Hinokami2-update-v1114112.nsp" "$VERSION" --app "$GAME_TITLE_ID" --romfs-image
+          test -s "$VERSION/ExeFS/main"
+          test -s "$VERSION/ExeFS/main.npdm"
+          test -s "$VERSION/RomFS.img"
+          test -s "$VERSION/control.nacp"
+          du -sh "$BUILD" "$VERSION/ExeFS" "$VERSION/RomFS.img"
+          sha256sum "$VERSION/RomFS.img"
+          rm -rf "$RUNNER_TEMP/input"
+          df -h /mnt/work
+
+      - name: Transfer extracted game to private Ports repository
+        id: stage
+        env:
+          GH_TOKEN: ${{ secrets.HINOKAMI_STORAGE_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::error::Missing HINOKAMI_STORAGE_TOKEN secret for private Ports repository."
+            exit 1
+          fi
+          TAG="hinokami2-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          ARCHIVE="$RUNNER_TEMP/Hinokami2-build.tar.zst"
+          tar -C /mnt/work -cf - "$GAME_TITLE_ID"_build | zstd -T0 -3 -o "$ARCHIVE"
+          split -b 1800m "$ARCHIVE" "$RUNNER_TEMP/Hinokami2-build.tar.zst.part-"
+          ls -lh "$ARCHIVE" "$RUNNER_TEMP"/Hinokami2-build.tar.zst.part-*
+          gh release create "$TAG" "$RUNNER_TEMP"/Hinokami2-build.tar.zst.part-* --repo WavyKisuke/Ports --title "Hinokami 2 prepared build $GITHUB_RUN_ID" --notes "Linux extraction of base + update v1114112 for nxnative-nobc run $GITHUB_RUN_ID."
+          echo "storage_tag=$TAG" >> "$GITHUB_OUTPUT"
+
+  build_ipa:
+    name: macOS — build iOS IPA and upload matching IMG
+    needs: prepare
+    runs-on: xcode-27
+    timeout-minutes: 360
+    env:
+      STORAGE_TAG: ${{ needs.prepare.outputs.storage_tag }}
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Restore shader cache
         id: shader-cache
         uses: actions/cache/restore@v4
         with:
           path: |
-            ${{ runner.temp }}/hinokami2-build/0100AD80208A8000_build/shader/cache
-            ${{ runner.temp }}/hinokami2-build/0100AD80208A8000_build/shader/ios
+            ${{ runner.temp }}/0100AD80208A8000_build/shader/cache
+            ${{ runner.temp }}/0100AD80208A8000_build/shader/ios
           key: hinokami2-shaders-v1-${{ runner.os }}-xcode27-${{ hashFiles('dm/gfx/tools/dmsh_chain.lock') }}
           restore-keys: |
             hinokami2-shaders-v1-${{ runner.os }}-xcode27-
 
-      - name: Reclaim runner disk space
+      - name: Reclaim macOS runner disk space
         run: |
           set -euo pipefail
-          echo "Disk space before cleanup:"
           df -h /
-          show_size() {
-            for path in "$@"; do
-              if [ -e "$path" ]; then
-                sudo du -sh "$path" 2>/dev/null || true
-              fi
-            done
-          }
-          echo "Large disposable Xcode/macOS directories before cleanup:"
-          show_size \
-            "$HOME/Library/Developer/Xcode/DerivedData" \
-            "$HOME/Library/Developer/Xcode/Archives" \
-            "$HOME/Library/Developer/Xcode/iOS DeviceSupport" \
-            "$HOME/Library/Developer/Xcode/DocumentationCache" \
-            "$HOME/Library/Developer/CoreSimulator/Devices" \
-            "$HOME/Library/Developer/CoreSimulator/Caches" \
-            "$HOME/Library/Caches/org.swift.swiftpm" \
-            "$HOME/Library/Caches/Homebrew" \
-            "/Library/Developer/CoreSimulator/Profiles/Runtimes" \
-            "/Library/Developer/CoreSimulator/Caches"
-          sudo rm -rf \
-            "$HOME/Library/Developer/Xcode/DerivedData" \
-            "$HOME/Library/Developer/Xcode/Archives" \
-            "$HOME/Library/Developer/Xcode/iOS DeviceSupport" \
-            "$HOME/Library/Developer/Xcode/DocumentationCache" \
-            "$HOME/Library/Developer/CoreSimulator/Devices" \
-            "$HOME/Library/Developer/CoreSimulator/Caches" \
-            "$HOME/Library/Caches/org.swift.swiftpm" \
-            "$HOME/Library/Caches/Homebrew" \
-            "/Library/Developer/CoreSimulator/Profiles/Runtimes" \
-            "/Library/Developer/CoreSimulator/Caches"
+          sudo rm -rf "$HOME/Library/Developer/Xcode/DerivedData" "$HOME/Library/Developer/Xcode/Archives" "$HOME/Library/Developer/Xcode/iOS DeviceSupport" "$HOME/Library/Developer/Xcode/DocumentationCache" "$HOME/Library/Developer/CoreSimulator/Devices" "$HOME/Library/Developer/CoreSimulator/Caches" "$HOME/Library/Caches/org.swift.swiftpm" "$HOME/Library/Caches/Homebrew" "/Library/Developer/CoreSimulator/Profiles/Runtimes" "/Library/Developer/CoreSimulator/Caches"
           xcrun simctl delete unavailable 2>/dev/null || true
           brew cleanup -s 2>/dev/null || true
-          echo "Disk space after cleanup:"
           df -h /
 
-      - name: Check runner and Xcode
+      - name: Verify Xcode and Metal toolchain
         run: |
+          set -euo pipefail
           sw_vers
           xcodebuild -version
           xcodebuild -showsdks
-          df -h /
           xcodebuild -downloadComponent MetalToolchain
 
       - name: Install build dependencies
         run: |
+          set -euo pipefail
           brew install python@3.12 xcodegen zstd glslang
           BASE_PY="$(brew --prefix python@3.12)/bin/python3.12"
           "$BASE_PY" -m venv "$RUNNER_TEMP/hinokami2-venv"
           PY="$RUNNER_TEMP/hinokami2-venv/bin/python"
           "$PY" -m pip install --upgrade pip
-          "$PY" -m pip install google-api-python-client google-auth lz4 "capstone>=5,<6" fonttools nsz zbic "backports.zstd; python_version < '3.14'"
+          "$PY" -m pip install lz4 "capstone>=5,<6" fonttools nsz zbic "backports.zstd; python_version < '3.14'"
           "$PY" -m pip cache purge || true
           brew cleanup -s || true
           rm -rf "$HOME/Library/Caches/pip" "$HOME/Library/Caches/Homebrew"
-          echo "Disk space after dependency installation/cache purge:"
-          df -h "$RUNNER_TEMP"
           echo "PYTHON_BIN=$PY" >> "$GITHUB_ENV"
 
-      - name: Download and merge all 100 base-game parts plus prod.keys
+      - name: Download prepared build from Ports
         env:
-          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
+          GH_TOKEN: ${{ secrets.HINOKAMI_STORAGE_TOKEN }}
+        shell: bash
         run: |
           set -euo pipefail
-          PY="$PYTHON_BIN"
-          "$PY" - "$RUNNER_TEMP/drive" <<'PYCODE'
-          import io, json, os, re, sys
-          from google.oauth2 import service_account
-          from googleapiclient.discovery import build
-          from googleapiclient.http import MediaIoBaseDownload
-
-          folder_id = os.environ.get("GOOGLE_DRIVE_FOLDER_ID", "").strip()
-          raw_credentials = os.environ.get("GOOGLE_SERVICE_ACCOUNT_JSON", "")
-          if not folder_id:
-              raise SystemExit("Missing Actions variable GOOGLE_DRIVE_FOLDER_ID")
-          if not raw_credentials:
-              raise SystemExit("Missing Actions secret GOOGLE_SERVICE_ACCOUNT_JSON")
-
-          try:
-              info = json.loads(raw_credentials)
-          except json.JSONDecodeError as exc:
-              raise SystemExit(f"GOOGLE_SERVICE_ACCOUNT_JSON is not valid JSON: {exc}")
-          credentials = service_account.Credentials.from_service_account_info(
-              info, scopes=["https://www.googleapis.com/auth/drive.readonly"]
-          )
-          drive = build("drive", "v3", credentials=credentials, cache_discovery=False)
-          query = f"'{folder_id}' in parents and trashed = false"
-          entries = []
-          page_token = None
-          while True:
-              response = drive.files().list(
-                  q=query,
-                  pageSize=1000,
-                  pageToken=page_token,
-                  fields="nextPageToken,files(id,name,size,mimeType)",
-                  supportsAllDrives=True,
-                  includeItemsFromAllDrives=True,
-              ).execute()
-              entries.extend(response.get("files", []))
-              page_token = response.get("nextPageToken")
-              if not page_token:
-                  break
-
-          parts_by_number = {}
-          keys = []
-          for item in entries:
-              name = item.get("name", "")
-              match = re.fullmatch(r"Hinokami2\.part(\d{3})", name, re.I)
-              if match:
-                  number = int(match.group(1))
-                  if number in parts_by_number:
-                      raise SystemExit(f"Duplicate Drive part number: {number:03d}")
-                  parts_by_number[number] = item
-              if name.lower() == "prod.keys":
-                  keys.append(item)
-
-          expected = set(range(1, 101))
-          found = set(parts_by_number)
-          if found != expected:
-              missing = sorted(expected - found)
-              extra = sorted(found - expected)
-              raise SystemExit(
-                  f"Drive folder must contain Hinokami2.part001-part100. "
-                  f"Missing={[f'{n:03d}' for n in missing]}, extra={[f'{n:03d}' for n in extra]}"
-              )
-          if len(keys) != 1:
-              raise SystemExit(f"Expected exactly one prod.keys in Drive folder; found {len(keys)}")
-
-          out = sys.argv[1]
-          os.makedirs(out, exist_ok=True)
-
-          def download_file(item, target, label):
-              request = drive.files().get_media(fileId=item["id"], supportsAllDrives=True)
-              with open(target, "wb") as handle:
-                  downloader = MediaIoBaseDownload(handle, request, chunksize=16 * 1024 * 1024)
-                  done = False
-                  while not done:
-                      status, done = downloader.next_chunk(num_retries=5)
-                      if status:
-                          print(f"{label}: {int(status.progress() * 100)}%", flush=True)
-              actual = os.path.getsize(target)
-              expected_size = int(item.get("size") or 0)
-              if actual <= 0 or (expected_size and actual != expected_size):
-                  raise SystemExit(
-                      f"{label}: size check failed; Drive={expected_size}, downloaded={actual}"
-                  )
-              print(f"Downloaded {label}: {actual} bytes", flush=True)
-
-          expected_total = sum(int(parts_by_number[n].get("size") or 0) for n in range(1, 101))
-          if expected_total <= 0 or any(int(parts_by_number[n].get("size") or 0) <= 0 for n in range(1, 101)):
-              raise SystemExit("Drive did not report valid sizes for all 100 parts; refusing an unsafe download")
-          import shutil
-          free_bytes = shutil.disk_usage(out).free
-          reserve = 2 * 1024**3
-          if free_bytes < expected_total + reserve:
-              raise SystemExit(
-                  f"Not enough free disk space to stream the NSP: need at least "
-                  f"{(expected_total + reserve) / 1024**3:.1f} GiB, "
-                  f"have {free_bytes / 1024**3:.1f} GiB. Runner cleanup ran first."
-              )
-          print(f"Expected merged NSP size: {expected_total / 1024**3:.2f} GiB", flush=True)
-          print(f"Free disk before download: {free_bytes / 1024**3:.2f} GiB", flush=True)
-
-          merged = os.path.join(out, "Hinokami2-base-v0.nsp")
-          total = 0
-          with open(merged, "wb") as destination:
-              for number in range(1, 101):
-                  item = parts_by_number[number]
-                  start = destination.tell()
-                  request = drive.files().get_media(fileId=item["id"], supportsAllDrives=True)
-                  downloader = MediaIoBaseDownload(destination, request, chunksize=16 * 1024 * 1024)
-                  done = False
-                  while not done:
-                      status, done = downloader.next_chunk(num_retries=5)
-                      if status:
-                          print(f"{item['name']}: {int(status.progress() * 100)}%", flush=True)
-                  part_bytes = destination.tell() - start
-                  expected_part = int(item["size"])
-                  if part_bytes != expected_part:
-                      raise SystemExit(
-                          f"{item['name']}: size check failed; Drive={expected_part}, downloaded={part_bytes}"
-                      )
-                  total += part_bytes
-                  print(f"Appended {item['name']} ({part_bytes} bytes); total={total}", flush=True)
-
-          if total != expected_total or os.path.getsize(merged) != expected_total:
-              raise SystemExit(
-                  f"Merged NSP size verification failed: expected={expected_total}, actual={os.path.getsize(merged)}"
-              )
-          print(f"Streamed 100 parts into {merged}: {total} bytes", flush=True)
-
-          keys_path = os.path.join(out, "prod.keys")
-          download_file(keys[0], keys_path, "prod.keys")
-          print("Downloaded prod.keys through authenticated Google Drive API.", flush=True)
-          PYCODE
-
-      - name: Download and validate Hinokami 2 update v1114112
-        run: |
-          set -euo pipefail
-          UPDATE="$RUNNER_TEMP/drive/Hinokami2-update-v1114112.nsp"
-          mkdir -p "$RUNNER_TEMP/drive"
-          python3 - "$RUNNER_TEMP/drive" <<'PYCODE'
-          import shutil, sys
-          free = shutil.disk_usage(sys.argv[1]).free
-          required = 6 * 1024**3
-          print(f"Free disk before update download: {free / 1024**3:.2f} GiB")
-          if free < required:
-              raise SystemExit(
-                  f"Insufficient disk for the 3.96 GB update plus build reserve: "
-                  f"need {required / 1024**3:.1f} GiB, have {free / 1024**3:.1f} GiB"
-              )
-          PYCODE
-          curl --fail --location --retry 5 --retry-all-errors --retry-delay 10 \
-            --connect-timeout 30 --user-agent "Mozilla/5.0 (compatible; GitHubActions/1.0)" \
-            --output "$UPDATE" "$HINOKAMI2_UPDATE_URL"
-          test -s "$UPDATE"
-          python3 - "$UPDATE" <<'PYCODE'
-          import os, sys
-          path = sys.argv[1]
-          size = os.path.getsize(path)
-          with open(path, "rb") as f:
-              magic = f.read(4)
-          print(f"Downloaded update: {size:,} bytes; header={magic!r}")
-          if size < 3_000_000_000:
-              raise SystemExit("Update download is unexpectedly small; refusing to build.")
-          if magic != b"PFS0":
-              raise SystemExit("VikingFile did not return a raw NSP (PFS0 header missing). The link may require a browser download step.")
-          PYCODE
-          echo "Update v1114112 is staged beside the base NSP."
-
-      - name: Prepare build inputs without duplicate NSP copies
-        run: |
-          set -euo pipefail
-          BASE="$RUNNER_TEMP/drive/Hinokami2-base-v0.nsp"
-          UPDATE="$RUNNER_TEMP/drive/Hinokami2-update-v1114112.nsp"
-          KEYS="$RUNNER_TEMP/drive/prod.keys"
-          test -s "$BASE" && test -s "$UPDATE" && test -s "$KEYS"
-          mkdir -p "$RUNNER_TEMP/output"
-          echo "Build will use the merged NSP in place; no second NSP copy is created."
-          du -h "$BASE"
-          echo "Available disk space before extraction/build:"
+          if [ -z "$GH_TOKEN" ] || [ -z "$STORAGE_TAG" ]; then
+            echo "::error::Missing Ports token or Linux-stage release tag."
+            exit 1
+          fi
+          TRANSFER="$RUNNER_TEMP/transfer"
+          mkdir -p "$TRANSFER"
+          gh release download "$STORAGE_TAG" --repo WavyKisuke/Ports --pattern 'Hinokami2-build.tar.zst.part-*' --dir "$TRANSFER"
+          shopt -s nullglob
+          PARTS=("$TRANSFER"/Hinokami2-build.tar.zst.part-*)
+          if [ ! -e "$PARTS" ]; then echo "::error::No transfer archive parts found."; exit 1; fi
+          cat "$TRANSFER"/Hinokami2-build.tar.zst.part-* | zstd -d -c | tar -xf - -C "$RUNNER_TEMP"
+          BUILD="$RUNNER_TEMP/0100AD80208A8000_build"
+          test -s "$BUILD/extract/v1114112/ExeFS/main"
+          test -s "$BUILD/extract/v1114112/ExeFS/main.npdm"
+          test -s "$BUILD/extract/v1114112/RomFS.img"
+          echo "BUILD_DIR=$BUILD" >> "$GITHUB_ENV"
+          du -sh "$BUILD" "$BUILD/extract/v1114112/RomFS.img"
           df -h "$RUNNER_TEMP"
-          echo "Base v0 and update v1114112 will be extracted together; DLC is not included."
 
-      - name: Build unsigned iPhone IPA (base plus update v1114112)
+      - name: Build unsigned iOS IPA from updated extracted game
         env:
           PYTHONUNBUFFERED: "1"
-          DM_DELETE_PACKAGES_BEFORE_IPA: "1"
         run: |
           set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/hinokami2-build"
-          PY="$PYTHON_BIN"
-          "$PY" scripts/build_ipa_from_nsp.py \
-            "$RUNNER_TEMP/drive" \
-            --keys "$RUNNER_TEMP/drive/prod.keys" \
-            --package v1114112 \
-            --platform ios \
-            --build-root "$RUNNER_TEMP/hinokami2-build" \
-            --gpu none \
-            --allow-other-metal \
-            --romfs separate \
-            --keep-extracted \
-            --out "$RUNNER_TEMP/output/Hinokami2-v1114112.ipa" \
-            --progress lines
+          mkdir -p "$RUNNER_TEMP/output"
+          "$PYTHON_BIN" scripts/build_ipa_from_nsp.py "$BUILD_DIR" --title-id "$GAME_TITLE_ID" --package "$UPDATE_VERSION" --platform ios --gpu none --allow-other-metal --romfs separate --keep-extracted --out "$RUNNER_TEMP/output/Hinokami2-v1114112.ipa" --progress lines
 
-      # Save even after a failed build: dmsh_build.py leaves completed shader work
-      # in its CAS, so a later run can continue instead of recompiling everything.
-      - name: Save Hinokami 2 shader cache
+      - name: Save shader cache
         if: always() && steps.shader-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: |
-            ${{ runner.temp }}/hinokami2-build/0100AD80208A8000_build/shader/cache
-            ${{ runner.temp }}/hinokami2-build/0100AD80208A8000_build/shader/ios
+            ${{ runner.temp }}/0100AD80208A8000_build/shader/cache
+            ${{ runner.temp }}/0100AD80208A8000_build/shader/ios
           key: hinokami2-shaders-v1-${{ runner.os }}-xcode27-${{ hashFiles('dm/gfx/tools/dmsh_chain.lock') }}
 
-      - name: Verify IPA (if present)
+      - name: Verify IPA if present
         if: always()
+        shell: bash
         run: |
           set -uo pipefail
           IPA="$RUNNER_TEMP/output/Hinokami2-v1114112.ipa"
-          if [ ! -s "$IPA" ]; then
-            echo "::warning::IPA was not produced."
-            exit 0
-          fi
-          echo "Disk space after IPA packaging:"
-          df -h "$RUNNER_TEMP"
-          if ! unzip -t "$IPA" | tail -3; then
-            echo "::warning::IPA archive verification failed."
-            exit 0
-          fi
+          if [ ! -s "$IPA" ]; then echo "::warning::IPA was not produced."; exit 0; fi
+          unzip -t "$IPA" | tail -3
           shasum -a 256 "$IPA"
 
-      - name: Upload IPA artifact (even if another step failed)
+      - name: Upload IPA independently
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: Hinokami2-v1114112-IPA
           path: ${{ runner.temp }}/output/Hinokami2-v1114112.ipa
-          if-no-files-found: warn
+          if-no-files-found: ignore
           compression-level: 0
-          retention-days: 7
+          retention-days: 14
 
-      - name: Verify separate RomFS IMG (if present)
-        if: always()
-        run: |
-          set -uo pipefail
-          IMG="$RUNNER_TEMP/hinokami2-build/0100AD80208A8000_build/extract/v1114112/RomFS.img"
-          if [ ! -s "$IMG" ]; then
-            echo "::warning::Separate RomFS IMG was not produced at the expected update-version path."
-            find "$RUNNER_TEMP/hinokami2-build" -path '*/extract/*/RomFS.img' -type f -print 2>/dev/null || true
-            exit 0
-          fi
-          echo "Separate update RomFS IMG:"
-          ls -lh "$IMG"
-          shasum -a 256 "$IMG"
-
-      - name: Upload separate RomFS IMG (even if another step failed)
+      - name: Upload matching RomFS IMG independently
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: Hinokami2-v1114112-RomFS-IMG
-          path: ${{ runner.temp }}/hinokami2-build/0100AD80208A8000_build/extract/v1114112/RomFS.img
-          if-no-files-found: warn
+          path: ${{ runner.temp }}/0100AD80208A8000_build/extract/v1114112/RomFS.img
+          if-no-files-found: ignore
           compression-level: 0
-          retention-days: 7
+          retention-days: 14
+
+      - name: Final disk report
+        if: always()
+        run: df -h "$RUNNER_TEMP"
