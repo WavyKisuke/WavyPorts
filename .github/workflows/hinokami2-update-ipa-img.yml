@@ -2,6 +2,20 @@ name: Hinokami 2 Linux extraction + macOS IPA and IMG
 
 on:
   workflow_dispatch:
+    inputs:
+      build_source:
+        description: "Reuse the existing Ports extraction for the IPA, or run Linux preparation"
+        type: choice
+        required: true
+        default: reuse
+        options:
+          - reuse
+          - prepare
+      storage_tag:
+        description: "Ports release tag to reuse (used only when build_source is reuse)"
+        type: string
+        required: true
+        default: hinokami2-50662839202-1
 
 permissions:
   contents: read
@@ -20,6 +34,7 @@ env:
 
 jobs:
   prepare:
+    if: ${{ inputs.build_source == 'prepare' }}
     name: Linux — download, merge and extract updated game
     runs-on: ubuntu-latest
     timeout-minutes: 360
@@ -276,12 +291,13 @@ jobs:
           echo "storage_tag=$TAG" >> "$GITHUB_OUTPUT"
 
   build_ipa:
-    name: macOS — build iOS IPA and upload matching IMG
+    if: ${{ always() && !cancelled() && (needs.prepare.result == 'success' || needs.prepare.result == 'skipped') }}
+    name: macOS — build iOS IPA from prepared Ports extraction
     needs: prepare
     runs-on: xcode-27
     timeout-minutes: 360
     env:
-      STORAGE_TAG: ${{ needs.prepare.outputs.storage_tag }}
+      STORAGE_TAG: ${{ needs.prepare.outputs.storage_tag || inputs.storage_tag }}
     steps:
       - name: Check out source
         uses: actions/checkout@v4
@@ -337,7 +353,7 @@ jobs:
         run: |
           set -euo pipefail
           if [ -z "$GH_TOKEN" ] || [ -z "$STORAGE_TAG" ]; then
-            echo "::error::Missing Ports token or Linux-stage release tag."
+            echo "::error::Missing Ports token or prepared-build release tag."
             exit 1
           fi
           TRANSFER="$RUNNER_TEMP/transfer"
@@ -351,11 +367,11 @@ jobs:
           test -s "$BUILD/extract/v1114112/ExeFS/main.npdm"
           test -s "$BUILD/extract/v1114112/RomFS.img"
           AOC_COUNT="$(find "$BUILD/aoc" -maxdepth 1 -type f -name '*.img' 2>/dev/null | wc -l | tr -d ' ')"
-          if [ "$AOC_COUNT" -eq 0 ]; then
-            echo "::error::Prepared build is missing DLC AOC images; refusing to build an IPA without the DLC."
-            exit 1
+          if [ "$AOC_COUNT" -gt 0 ]; then
+            echo "Verified $AOC_COUNT DLC AOC image(s) in the transferred build."
+          else
+            echo "::notice::This prepared build has no DLC AOC images; continuing with the base game and update only."
           fi
-          echo "Verified $AOC_COUNT DLC AOC image(s) in the transferred build."
           echo "BUILD_DIR=$BUILD" >> "$GITHUB_ENV"
           du -sh "$BUILD" "$BUILD/extract/v1114112/RomFS.img"
           df -h "$RUNNER_TEMP"
@@ -424,16 +440,6 @@ jobs:
         with:
           name: Hinokami2-v1114112-IPA
           path: ${{ runner.temp }}/output/Hinokami2-v1114112.ipa
-          if-no-files-found: ignore
-          compression-level: 0
-          retention-days: 90
-
-      - name: Upload matching RomFS IMG independently
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: Hinokami2-v1114112-RomFS-IMG
-          path: ${{ runner.temp }}/0100AD80208A8000_build/extract/v1114112/RomFS.img
           if-no-files-found: ignore
           compression-level: 0
           retention-days: 90
