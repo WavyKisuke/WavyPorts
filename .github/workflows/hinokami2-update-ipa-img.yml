@@ -369,7 +369,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: Hinokami2-v1114112-RomFS-IMG
-          path: \${{ runner.temp }}/hinokami2-build/0100AD80208A8000_build/extract/v1114112/RomFS.img
+          path: ${{ runner.temp }}/hinokami2-build/0100AD80208A8000_build/extract/v1114112/RomFS.img
           if-no-files-found: warn
           compression-level: 0
           retention-days: 7
