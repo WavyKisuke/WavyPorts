@@ -166,14 +166,21 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/game-input/packages" "$RUNNER_TEMP/game-input/dlc"
-          cp "$RUNNER_TEMP/game-input/base.download" "$RUNNER_TEMP/game-input/packages/base.nsp"
+          BASE_MAGIC="$(head -c 4 "$RUNNER_TEMP/game-input/base.download" | od -An -tx1 | tr -d ' \n')"
+          BASE_EXT=nsp
+          [ "$BASE_MAGIC" = "4e535a30" ] && BASE_EXT=nsz
+          cp "$RUNNER_TEMP/game-input/base.download" "$RUNNER_TEMP/game-input/packages/base.$BASE_EXT"
           if [ -s "$RUNNER_TEMP/game-input/update.download" ]; then
-            cp "$RUNNER_TEMP/game-input/update.download" "$RUNNER_TEMP/game-input/packages/update.nsp"
+            UPDATE_MAGIC="$(head -c 4 "$RUNNER_TEMP/game-input/update.download" | od -An -tx1 | tr -d ' \n')"
+            UPDATE_EXT=nsp
+            [ "$UPDATE_MAGIC" = "4e535a30" ] && UPDATE_EXT=nsz
+            cp "$RUNNER_TEMP/game-input/update.download" "$RUNNER_TEMP/game-input/packages/update.$UPDATE_EXT"
           fi
           if [ -s "$RUNNER_TEMP/game-input/dlc.archive" ]; then
             DLC="$RUNNER_TEMP/game-input/dlc.archive"
             MAGIC="$(head -c 4 "$DLC")"
-            if [ "$MAGIC" = "PK\003\004" ] || [ "$(head -c 4 "$DLC" | od -An -tx1 | tr -d ' \n')" = "504b0506" ]; then
+            DLC_MAGIC="$(head -c 4 "$DLC" | od -An -tx1 | tr -d ' \n')"
+            if [ "$DLC_MAGIC" = "504b0304" ] || [ "$DLC_MAGIC" = "504b0506" ] || [ "$DLC_MAGIC" = "504b0708" ]; then
               unzip -tq "$DLC"
               python3 - "$DLC" "$RUNNER_TEMP/game-input/dlc" <<'PY'
           import pathlib, sys, zipfile
