@@ -183,8 +183,8 @@ jobs:
           set -euo pipefail
           ROOT="$RUNNER_TEMP/input"
           mkdir -p "$ROOT/base"
-          7zz t "$ROOT/base.part1.rar"
-          7zz x -y -o"$ROOT/base" "$ROOT/base.part1.rar"
+          7z t "$ROOT/base.part1.rar"
+          7z x -y -o"$ROOT/base" "$ROOT/base.part1.rar"
           BASE="$(find "$ROOT/base" -type f \( -iname '*.xci' -o -iname '*.nsp' -o -iname '*.nsz' \) -print -quit)"
           test -n "$BASE" || { echo "::error::RAR extraction did not produce XCI/NSP/NSZ."; exit 1; }
           if [ -n "$BASE_SHA" ]; then echo "$BASE_SHA  $BASE" | sha256sum -c -; fi
