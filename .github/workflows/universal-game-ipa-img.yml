@@ -162,7 +162,7 @@ jobs:
                   continue
               if not url.startswith("https://"): raise SystemExit(f"{name}: HTTPS required")
               p=root/name
-              subprocess.run(["curl","--fail","--location","--retry","5","--retry-all-errors","--retry-delay","8","--connect-timeout","30","--http1.1","--compressed","-A","Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36","-o",str(p),url],check=True)
+              subprocess.run(["curl","--globoff","--fail","--location","--retry","5","--retry-all-errors","--retry-delay","8","--connect-timeout","30","--http1.1","--compressed","-A","Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36","-o",str(p),url],check=True)
               if not p.is_file() or p.stat().st_size==0: raise SystemExit(f"{name}: empty download")
               with p.open("rb") as f: head=f.read(16)
               if head.lstrip().lower().startswith((b"<html",b"<!doctype",b"<?xml")): raise SystemExit(f"{name}: host returned HTML, not a file")
