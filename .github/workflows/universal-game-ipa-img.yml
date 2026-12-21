@@ -6,22 +6,27 @@ on:
       base_part1_url:
         description: "Direct HTTPS download URL for USA base-game RAR part 1"
         required: true
+        default: 'https://megaup.net/ed9a34b8c98f3919a46fc8fe8144c6e4?pt=OG5uOVJrcDhwZ3ZNRjZDQ3h6N2ZNMUZxUmpsd1duaExaa2hpU0VJeFNYVXJTWGszYVZFOVBRPT0%3D'
         type: string
       base_part2_url:
         description: "Direct HTTPS download URL for USA base-game RAR part 2"
         required: true
+        default: 'https://e10.megaupdownup.org/a68c294545a1b860c4ce59469287373d/Guilty_Gear_-Strive-_Nintendo_Switch_Edition_[0100AB401F136000][v0][US](Dumped).xci.part2.rar?download_token=2bb2b6f690ee42e6bbb1142c6f321941c88c2fc04058d8382d0b9931e75aaa96'
         type: string
       base_part3_url:
         description: "Direct HTTPS download URL for USA base-game RAR part 3"
         required: true
+        default: 'https://e10.megaupdownup.org/70a35db8fbe69bb200f4fae77c7c393a/Guilty_Gear_-Strive-_Nintendo_Switch_Edition_[0100AB401F136000][v0][US](Dumped).xci.part3.rar?download_token=84b7ff00cb659bfaeb5f158a6f2df590c1bb3e1d87f178db12e10aef1f91e432'
         type: string
       update_url:
         description: "Optional HTTPS download URL for update NSP/NSZ or ZIP containing NSP/NSZ"
         required: false
+        default: 'https://e5.megaupdownup.org/15279c9543317f8964bb0cf570456a01/Guilty_Gear_Strive_[0100AB401F136800][v524288].nsp?download_token=4bf7a46f483264bace7b94be12014037617bd50e2c18da3af2fc30cbd301de24'
         type: string
       dlc_url:
         description: "Optional HTTPS download URL for DLC ZIP or NSP/NSZ"
         required: false
+        default: 'https://e13.megaupdownup.org/ecd0aa0f269ac9597d30b0a18b910a0a/4_DLC.zip?download_token=0e09db5385e46c8ddcaab0b030d2eae69789fd3fcdfd116d5331a06f832cb618'
         type: string
       title_id:
         description: "Optional 16-digit game title ID (leave blank for automatic detection)"
