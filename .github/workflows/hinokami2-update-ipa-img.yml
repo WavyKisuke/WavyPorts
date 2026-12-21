@@ -276,7 +276,11 @@ jobs:
           hashes = {}
           for image in images:
               size = image.stat().st_size
-              digest = hashlib.sha256(image.read_bytes()).hexdigest()
+              h = hashlib.sha256()
+              with image.open("rb") as stream:
+                  for chunk in iter(lambda: stream.read(8 * 1024 * 1024), b""):
+                      h.update(chunk)
+              digest = h.hexdigest()
               print(f"AOC {image.name}: {size:,} bytes sha256={digest}", flush=True)
               if size <= 399:
                   raise SystemExit(f"{image.name} is only {size} bytes: empty/placeholder AOC image; refusing to publish.")
