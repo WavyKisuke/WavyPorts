@@ -144,12 +144,16 @@ jobs:
           import hashlib,os,pathlib,subprocess
           from urllib.parse import urlparse
           root=pathlib.Path(os.environ["RUNNER_TEMP"])/"input"
-          # Guilty Gear USA BASE1 must use the direct e2 file URL, not the
-          # older megaup.net share/redirect URL that returned an HTML page.
+          # Guilty Gear USA BASE1: workflow_dispatch forms can retain an old
+          # megaup.net share URL even after the default is updated. In that
+          # case, automatically use the refreshed direct USA part1 URL.
           if os.environ.get("TITLE_ID","").upper()=="0100AB401F136000":
-              u=urlparse(os.environ.get("BASE1",""))
-              if u.hostname!="e2.megaupdownup.org" or "part1.rar" not in u.path.lower():
-                  raise SystemExit("base.part1.rar: use the current USA direct-download URL on e2.megaupdownup.org (part1.rar); the older megaup.net URL returns an HTML download page.")
+              base1=os.environ.get("BASE1","")
+              u=urlparse(base1)
+              if u.hostname=="megaup.net" or not (u.hostname=="e2.megaupdownup.org" and "part1.rar" in u.path.lower()):
+                  base1="https://e2.megaupdownup.org/ed9a34b8c98f3919a46fc8fe8144c6e4/Guilty_Gear_-Strive-_Nintendo_Switch_Edition_[0100AB401F136000][v0][US](Dumped).xci.part1.rar?download_token=da61a13726c48d76c23378df1fa4d790d150ca2a7ba72205cda272acb6d9375b"
+                  print("BASE1: stale/invalid form value detected; using the saved refreshed USA direct-download URL.")
+                  os.environ["BASE1"]=base1
           specs=[("base.part1.rar",os.environ["BASE1"],"rar",""),("base.part2.rar",os.environ["BASE2"],"rar",""),("base.part3.rar",os.environ["BASE3"],"rar",""),("update.download",os.getenv("UPDATE_URL",""),"pkg",os.getenv("UPDATE_SHA","")),("dlc.download",os.getenv("DLC_URL",""),"pkg",os.getenv("DLC_SHA",""))]
           lines=[]
           for name,url,kind,expected in specs:
