@@ -19,6 +19,7 @@ jobs:
       GAME_TITLE_ID: "0100AD80208A8000"
       GOOGLE_DRIVE_FOLDER_ID: "1fn8tAJ2813_Yv09Ug4Fsz9nhdDvPope0"
       HINOKAMI2_UPDATE_URL: "https://vikingfile.com/d/gV8YXLReqs/Demon%20Slayer%20Kimetsu%20No%20Yaiba%20The%20Hinokami%20Chronicles%202%20%5B0100AD80208A8800%5D%5Bv1114112%5D%28axekin.com%29.nsp"
+      HINOKAMI2_DLC_URL: "https://ts.buzzheavier.com/d/yrgh5jcpukzs?v=e9qH40oA4oX7iYrJa9Ds89z6MVHJxkoWvW2M0km2NCfcfCH3P7wOTadRCaz5NVNqHjujAcw28j3nKIdVMTCuRE4m_uJJjX0aCILYyC1btewHd1PNmomLR6Yaox2Py8MLWl9fZ62jFBmUd_mtCG0C85itJ9H1TlH1ptqQaiDF6z71O3aQT1Ih03hZO79ks-66n7K4gaFX-IGQwFNY-CVE-ROxczyZGtcbONtKa9HS181-_PqrOrFXiCjVhmBBG7xtK5zeUG3o9syK9GAC1cfIufamZHUjGLuOv7B7Sy4Ow9ACQJzERvsrZQCdU1ys44cE_cdGPA"
       DM_NO_BC_ASTC: "all"
       # This is an iPhone-only IPA. Keep the Mac-side Metal compile disabled;
       # dmsh_build.py still emits the shared MSL/reflection data needed by iOS.
@@ -277,6 +278,45 @@ jobs:
           PYCODE
           echo "Update v1114112 is staged beside the base NSP."
 
+      - name: Download and stage Hinokami 2 DLC NSPs from Buzzheavier
+        run: |
+          set -euo pipefail
+          ARCHIVE="$RUNNER_TEMP/Hinokami2-DLC.zip"
+          STAGE="$RUNNER_TEMP/hinokami2-dlc-unpacked"
+          mkdir -p "$STAGE" "$RUNNER_TEMP/drive"
+          echo "Downloading Hinokami 2 DLC archive from the configured URL..."
+          curl --fail --location --retry 5 --retry-all-errors --retry-delay 10 \
+            --connect-timeout 30 --user-agent "Mozilla/5.0 (compatible; GitHubActions/1.0)" \
+            --output "$ARCHIVE" "$HINOKAMI2_DLC_URL"
+          test -s "$ARCHIVE"
+          python3 - "$ARCHIVE" "$STAGE" "$RUNNER_TEMP/drive" <<'PYCODE'
+          import os, pathlib, shutil, sys, zipfile
+          archive, stage, drive = map(pathlib.Path, sys.argv[1:])
+          if not zipfile.is_zipfile(archive):
+              raise SystemExit("DLC URL did not return a valid ZIP archive.")
+          with zipfile.ZipFile(archive) as z:
+              members = [m for m in z.infolist()
+                         if not m.is_dir() and pathlib.PurePosixPath(m.filename).suffix.lower() in (".nsp", ".nsz")]
+              if not members:
+                  names = [m.filename for m in z.infolist()[:30]]
+                  raise SystemExit(f"No .nsp or .nsz DLC package found in ZIP. First entries: {names}")
+              basenames = [pathlib.PurePosixPath(m.filename).name for m in members]
+              if len(set(basenames)) != len(basenames):
+                  raise SystemExit("DLC ZIP contains duplicate NSP/NSZ filenames; refusing ambiguous staging.")
+              print("DLC packages found in archive:")
+              for m in members:
+                  print(f"  {m.filename} ({m.file_size:,} bytes)")
+                  target = drive / pathlib.PurePosixPath(m.filename).name
+                  with z.open(m) as src, open(target, "wb") as dst:
+                      shutil.copyfileobj(src, dst, length=16 * 1024 * 1024)
+                  if not target.is_file() or target.stat().st_size != m.file_size or target.stat().st_size == 0:
+                      raise SystemExit(f"DLC package extraction/size verification failed: {target.name}")
+                  print(f"Staged {target.name}: {target.stat().st_size:,} bytes")
+          print(f"Validated and staged {len(members)} DLC package(s) beside the base and update NSPs.")
+          PYCODE
+          rm -rf "$ARCHIVE" "$STAGE"
+          df -h "$RUNNER_TEMP"
+
       - name: Prepare build inputs without duplicate NSP copies
         run: |
           set -euo pipefail
@@ -289,7 +329,7 @@ jobs:
           du -h "$BASE"
           echo "Available disk space before extraction/build:"
           df -h "$RUNNER_TEMP"
-          echo "Base v0 and update v1114112 will be extracted together; DLC is not included."
+          echo "Base v0, update v1114112, and all staged DLC NSPs will be extracted and packed together."
 
       - name: Build unsigned iPhone IPA (base plus update v1114112)
         env:
