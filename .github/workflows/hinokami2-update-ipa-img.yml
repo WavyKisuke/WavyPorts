@@ -580,6 +580,58 @@ jobs:
           compression-level: 0
           retention-days: 90
 
+      - name: Prepare matching IMG artifact independently
+        if: always() && steps.download-prepared-build.outcome == 'success'
+        shell: bash
+        run: |
+          set -euo pipefail
+          BUILD="$RUNNER_TEMP/$GAME_TITLE_ID"_build
+          VERSION_DIR="$BUILD/extract/$UPDATE_VERSION"
+          IMG_DIR="$RUNNER_TEMP/output/Hinokami2-v1114112-IMG"
+          MAIN_IMG="$VERSION_DIR/RomFS.img"
+          AOC_DIR="$BUILD/aoc"
+          mkdir -p "$IMG_DIR/aoc"
+          if [ ! -s "$MAIN_IMG" ]; then
+            echo "::error::Updated RomFS.img is missing or empty; IMG artifact cannot be published."
+            exit 1
+          fi
+          # Hard links keep this independent artifact from duplicating the large
+          # extracted images on the macOS runner's disk.
+          ln "$MAIN_IMG" "$IMG_DIR/RomFS.img"
+          DLC_COUNT=0
+          if [ -d "$AOC_DIR" ]; then
+            for DLC_IMG in "$AOC_DIR"/*.img; do
+              [ -s "$DLC_IMG" ] || continue
+              ln "$DLC_IMG" "$IMG_DIR/aoc/$(basename "$DLC_IMG")"
+              DLC_COUNT=$((DLC_COUNT + 1))
+            done
+          fi
+          if [ "$DLC_COUNT" -eq 0 ]; then
+            echo "::error::No DLC AOC images were found in the same prepared build used for the IPA."
+            exit 1
+          fi
+          {
+            echo "Game title ID: $GAME_TITLE_ID"
+            echo "Update version: $UPDATE_VERSION"
+            echo "Source: same Ports prepared-build archive used by the IPA job"
+            echo "DLC image count: $DLC_COUNT"
+            echo
+            cd "$IMG_DIR"
+            shasum -a 256 RomFS.img aoc/*.img
+          } > "$IMG_DIR/SHA256SUMS.txt"
+          echo "Main updated RomFS image and $DLC_COUNT DLC image(s) staged."
+          du -sh "$IMG_DIR" "$IMG_DIR/RomFS.img" "$IMG_DIR/aoc"
+
+      - name: Upload IMG independently
+        if: always() && steps.download-prepared-build.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: Hinokami2-v1114112-IMG
+          path: ${{ runner.temp }}/output/Hinokami2-v1114112-IMG/
+          if-no-files-found: ignore
+          compression-level: 0
+          retention-days: 90
+
       - name: Final disk report
         if: always()
         run: df -h "$RUNNER_TEMP"
