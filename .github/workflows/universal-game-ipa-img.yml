@@ -273,7 +273,7 @@ jobs:
         shell: bash
         timeout-minutes: 300
         env:
-          DM_DELETE_PACKAGES_BEFORE_IPA: "1"
+          DM_DELETE_PACKAGES_AFTER_EXTRACTION: "1"
         run: |
           set -euo pipefail
           ARGS=()
