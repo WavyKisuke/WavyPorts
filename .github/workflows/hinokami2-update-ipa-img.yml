@@ -19,6 +19,16 @@ on:
         options:
           - ipa-and-img
           - img-only
+      linux_min_free_gib:
+        description: "Minimum free disk space before Linux game extraction (GiB)"
+        type: number
+        required: true
+        default: 31
+      macos_min_free_gib:
+        description: "Minimum free disk space before macOS extraction and shader compilation (GiB)"
+        type: number
+        required: true
+        default: 20
 
 permissions:
   contents: read
@@ -41,6 +51,8 @@ jobs:
     name: Linux — download, merge and extract updated game
     runs-on: ubuntu-latest
     timeout-minutes: 360
+    env:
+      MIN_FREE_GIB: ${{ inputs.linux_min_free_gib }}
     outputs:
       storage_tag: ${{ steps.stage.outputs.storage_tag }}
     steps:
@@ -66,8 +78,9 @@ jobs:
           FREE="$(df -B1 /mnt/work | awk 'NR==2 {print $4}')"
           GIB="$(awk -v b="$FREE" 'BEGIN {printf "%.2f", b/1024/1024/1024}')"
           echo "Available on /mnt/work: $GIB GiB"
-          if [ "$FREE" -lt $((31 * 1024 * 1024 * 1024)) ]; then
-            echo "::error::At least 31 GiB is required; found $GIB GiB."
+          MIN_BYTES=$((MIN_FREE_GIB * 1024 * 1024 * 1024))
+          if [ "$FREE" -lt "$MIN_BYTES" ]; then
+            echo "::error::At least $MIN_FREE_GIB GiB is required; found $GIB GiB."
             exit 1
           fi
 
@@ -317,6 +330,8 @@ jobs:
     needs: prepare
     runs-on: xcode-27
     timeout-minutes: 360
+    env:
+      MIN_FREE_GIB: ${{ inputs.macos_min_free_gib }}
     steps:
       - name: Check out source
         uses: actions/checkout@v4
@@ -494,7 +509,7 @@ jobs:
           print(f"Free disk before streaming extraction: {free/gib:.2f} GiB", flush=True)
           # Compressed parts are streamed, not stored locally. Reserve 20 GiB
           # for the expanded game plus the subsequent iOS/Metal build.
-          minimum_free = 20 * gib
+          minimum_free = int(os.environ.get("MIN_FREE_GIB", "20")) * gib
           if free < minimum_free:
               raise SystemExit(f"Only {free/gib:.2f} GiB free before extraction; need at least {minimum_free/gib:.1f} GiB. Cleanup did not reclaim enough disk.")
           zstd = subprocess.Popen(["zstd", "-d", "-c"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
@@ -600,8 +615,9 @@ jobs:
           FREE_BYTES="$(df -Pk "$RUNNER_TEMP" | awk 'NR==2 {print $4 * 1024}')"
           FREE_GIB="$(awk -v b="$FREE_BYTES" 'BEGIN {printf "%.1f", b/1024/1024/1024}')"
           echo "Free space before Metal compilation: $FREE_GIB GiB"
-          if [ "$FREE_BYTES" -lt $((20 * 1024 * 1024 * 1024)) ]; then
-            echo "::error::macOS runner has less than 20 GiB free after extraction. Stopping before the long shader build."
+          MIN_BYTES=$((MIN_FREE_GIB * 1024 * 1024 * 1024))
+          if [ "$FREE_BYTES" -lt "$MIN_BYTES" ]; then
+            echo "::error::macOS runner has less than $MIN_FREE_GIB GiB free after extraction. Stopping before the long shader build."
             exit 1
           fi
 
@@ -624,7 +640,8 @@ jobs:
           FREE_BYTES="$(df -Pk "$RUNNER_TEMP" | awk 'NR==2 {print $4 * 1024}')"
           FREE_GIB="$(awk -v b="$FREE_BYTES" 'BEGIN {printf "%.1f", b/1024/1024/1024}')"
           echo "Free space before cache save: $FREE_GIB GiB"
-          if [ "$FREE_BYTES" -ge $((20 * 1024 * 1024 * 1024)) ]; then
+          MIN_BYTES=$((MIN_FREE_GIB * 1024 * 1024 * 1024))
+          if [ "$FREE_BYTES" -ge "$MIN_BYTES" ]; then
             echo "save_cache=true" >> "$GITHUB_OUTPUT"
           else
             echo "save_cache=false" >> "$GITHUB_OUTPUT"
