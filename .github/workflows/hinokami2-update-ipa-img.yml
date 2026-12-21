@@ -358,7 +358,55 @@ jobs:
           fi
           TRANSFER="$RUNNER_TEMP/transfer"
           mkdir -p "$TRANSFER"
-          gh release download "$STORAGE_TAG" --repo WavyKisuke/Ports --pattern 'Hinokami2-build.tar.zst.part-*' --dir "$TRANSFER"
+          # Query the private release through the authenticated API, then download each
+          # asset by ID. This avoids gh release download's tag/pattern resolution path.
+          RELEASE_JSON="$RUNNER_TEMP/ports-release.json"
+          gh api "repos/WavyKisuke/Ports/releases/tags/$STORAGE_TAG" > "$RELEASE_JSON"
+          python3 - "$RELEASE_JSON" "$TRANSFER" <<'PY'
+          import json, pathlib, subprocess, sys, time
+          manifest = pathlib.Path(sys.argv[1])
+          out = pathlib.Path(sys.argv[2])
+          release = json.loads(manifest.read_text())
+          assets = [a for a in release.get("assets", [])
+                    if a.get("name", "").startswith("Hinokami2-build.tar.zst.part-")]
+          assets.sort(key=lambda a: a["name"])
+          if not assets:
+              raise SystemExit(f"No Hinokami2 archive parts attached to Ports release {release.get('tag_name')!r}")
+          names = [a["name"] for a in assets]
+          if len(names) != len(set(names)):
+              raise SystemExit("Ports release contains duplicate archive-part names")
+          print(f"Found {len(assets)} archive part(s) in release {release.get('tag_name')}.", flush=True)
+          for asset in assets:
+              name = asset["name"]
+              expected = int(asset["size"])
+              if expected <= 0:
+                  raise SystemExit(f"{name}: GitHub reports an invalid asset size")
+              target = out / name
+              last_error = None
+              for attempt in range(1, 4):
+                  try:
+                      with target.open("wb") as stream:
+                          subprocess.run(
+                              ["gh", "api", "-H", "Accept: application/octet-stream",
+                               f"repos/WavyKisuke/Ports/releases/assets/{asset['id']}"],
+                              check=True, stdout=stream
+                          )
+                      actual = target.stat().st_size
+                      if actual != expected:
+                          raise RuntimeError(f"downloaded {actual:,} bytes; expected {expected:,}")
+                      print(f"Verified {name}: {actual:,} bytes", flush=True)
+                      last_error = None
+                      break
+                  except Exception as exc:
+                      last_error = exc
+                      target.unlink(missing_ok=True)
+                      print(f"Attempt {attempt}/3 failed for {name}: {exc}", flush=True)
+                      if attempt < 3:
+                          time.sleep(5 * attempt)
+              if last_error is not None:
+                  raise SystemExit(f"Could not download {name} after 3 attempts: {last_error}")
+          print("All Ports archive parts downloaded and size-verified.", flush=True)
+          PY
           PART_COUNT="$(find "$TRANSFER" -maxdepth 1 -type f -name 'Hinokami2-build.tar.zst.part-*' | wc -l | tr -d ' ')"
           if [ "$PART_COUNT" -eq 0 ]; then echo "::error::No transfer archive parts found."; exit 1; fi
           cat "$TRANSFER"/Hinokami2-build.tar.zst.part-* | zstd -d -c | tar -xf - -C "$RUNNER_TEMP"
