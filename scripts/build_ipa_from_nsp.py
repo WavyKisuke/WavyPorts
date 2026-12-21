@@ -4569,7 +4569,7 @@ def _main(args, cleanup):
     if os.environ.get('DM_DELETE_PACKAGES_AFTER_EXTRACTION') == '1':
         reclaimed = 0
         for package in sorted(nsp_dir.iterdir()):
-            if package.is_file() and package.suffix.lower() in ('.nsp', '.nsz'):
+            if package.is_file() and package.suffix.lower() in ('.nsp', '.xci', '.nsz', '.xcz'):
                 reclaimed += package.stat().st_size
                 package.unlink()
         if reclaimed:
@@ -4787,14 +4787,14 @@ def _main(args, cleanup):
     if not prepare_xcode and os.environ.get('DM_DELETE_PACKAGES_BEFORE_IPA') == '1':
         removed = 0
         for package in sorted(nsp_dir.iterdir()):
-            if package.is_file() and package.suffix.lower() in ('.nsp', '.nsz'):
+            if package.is_file() and package.suffix.lower() in ('.nsp', '.xci', '.nsz', '.xcz'):
                 removed += package.stat().st_size
                 package.unlink()
         if removed:
             say(f'reclaimed {removed / 2**30:.2f} GiB: removed extracted base, update and DLC packages before IPA staging')
     elif not prepare_xcode and os.environ.get('DM_DELETE_BASE_PACKAGE_BEFORE_IPA') == '1':
         base_package = Path(fam['base']) if fam.get('base') else None
-        if (base_package and base_package.is_file() and base_package.suffix.lower() in ('.nsp', '.nsz')
+        if (base_package and base_package.is_file() and base_package.suffix.lower() in ('.nsp', '.xci', '.nsz', '.xcz')
                 and base_package.resolve().parent == nsp_dir.resolve()):
             reclaimed = base_package.stat().st_size
             base_package.unlink()
