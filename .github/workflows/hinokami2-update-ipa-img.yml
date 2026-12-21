@@ -11,11 +11,6 @@ on:
         options:
           - reuse
           - prepare
-      storage_tag:
-        description: "Ports release tag to reuse (used only when build_source is reuse)"
-        type: string
-        required: true
-        default: hinokami2-50746835665-1
 
 permissions:
   contents: read
@@ -296,8 +291,6 @@ jobs:
     needs: prepare
     runs-on: xcode-27
     timeout-minutes: 360
-    env:
-      STORAGE_TAG: ${{ needs.prepare.outputs.storage_tag || inputs.storage_tag }}
     steps:
       - name: Check out source
         uses: actions/checkout@v4
@@ -391,6 +384,47 @@ jobs:
           rm -rf "$HOME/Library/Caches/pip" "$HOME/Library/Caches/Homebrew"
           echo "PYTHON_BIN=$PY" >> "$GITHUB_ENV"
 
+      - name: Resolve prepared Ports release for this build
+        id: resolve-ports-release
+        env:
+          GH_TOKEN: ${{ secrets.HINOKAMI_STORAGE_TOKEN }}
+          NEW_STORAGE_TAG: ${{ needs.prepare.outputs.storage_tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -n "$NEW_STORAGE_TAG" ]; then
+            TAG="$NEW_STORAGE_TAG"
+            echo "Using the fresh Ports release created by this workflow: $TAG"
+          else
+            if [ -z "$GH_TOKEN" ]; then
+              echo "::error::Missing HINOKAMI_STORAGE_TOKEN secret for private Ports repository."
+              exit 1
+            fi
+            RELEASES="$RUNNER_TEMP/ports-releases.json"
+            gh api --paginate "repos/WavyKisuke/Ports/releases?per_page=100" > "$RELEASES"
+            TAG="$(python3 - "$RELEASES" <<'PY'
+          import json, sys
+          releases = json.load(open(sys.argv[1]))
+          candidates = []
+          for release in releases:
+              tag = release.get("tag_name", "")
+              if release.get("draft") or release.get("prerelease") or not tag.startswith("hinokami2-"):
+                  continue
+              assets = [a.get("name", "") for a in release.get("assets", [])]
+              if not any(n.startswith("Hinokami2-build.tar.zst.part-") for n in assets):
+                  continue
+              candidates.append(release)
+          if not candidates:
+              raise SystemExit("No prepared Hinokami 2 build release with archive parts exists in Ports.")
+          candidates.sort(key=lambda r: r.get("published_at") or r.get("created_at") or "", reverse=True)
+          print(candidates[0]["tag_name"])
+          PY
+          )"
+            echo "No fresh release was created in this run; using the newest valid prepared Ports release: $TAG"
+          fi
+          echo "storage_tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "STORAGE_TAG=$TAG" >> "$GITHUB_ENV"
+
       - name: Download prepared build from Ports
         id: download-prepared-build
         env:
@@ -398,8 +432,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          STORAGE_TAG="${{ steps.resolve-ports-release.outputs.storage_tag }}"
           if [ -z "$GH_TOKEN" ] || [ -z "$STORAGE_TAG" ]; then
-            echo "::error::Missing Ports token or prepared-build release tag."
+            echo "::error::Missing Ports token or resolved prepared-build release tag."
             exit 1
           fi
           # Stream the release parts directly into zstd and tar. The previous
