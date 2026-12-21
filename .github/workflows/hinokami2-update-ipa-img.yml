@@ -267,9 +267,23 @@ jobs:
                   if result.returncode or not image.is_file() or image.stat().st_size == 0:
                       raise SystemExit(f"DLC extraction failed for {package.name}, title ID {tid} (exit {result.returncode}).")
                   extracted += 1
-          if not extracted:
+          images = sorted(out.glob("*.img"))
+          if not extracted or not images:
               raise SystemExit("No DLC RomFS images were extracted.")
-          print(f"Extracted {extracted} DLC RomFS image(s): " + ", ".join(p.name for p in sorted(out.glob("*.img"))), flush=True)
+          # Empty/placeholder RomFS images (the previous 399-byte identical AOC files)
+          # are not valid DLC payloads. Do not publish them as a successful DLC build.
+          import hashlib
+          hashes = {}
+          for image in images:
+              size = image.stat().st_size
+              digest = hashlib.sha256(image.read_bytes()).hexdigest()
+              print(f"AOC {image.name}: {size:,} bytes sha256={digest}", flush=True)
+              if size <= 399:
+                  raise SystemExit(f"{image.name} is only {size} bytes: empty/placeholder AOC image; refusing to publish.")
+              if digest in hashes:
+                  raise SystemExit(f"{image.name} is byte-for-byte identical to {hashes[digest]}; refusing to publish duplicate AOC payloads.")
+              hashes[digest] = image.name
+          print(f"Validated {len(images)} distinct, non-empty DLC RomFS image(s): " + ", ".join(p.name for p in images), flush=True)
           PY
           rm -rf "$RUNNER_TEMP/input" "$DLC_ROOT"
           df -h /mnt/work
@@ -615,6 +629,12 @@ jobs:
           IPA="$RUNNER_TEMP/output/Hinokami2-v1114112.ipa"
           if [ ! -s "$IPA" ]; then echo "::warning::IPA was not produced."; exit 0; fi
           unzip -t "$IPA" | tail -3
+          AOC_ENTRIES="$(unzip -Z1 "$IPA" | grep -E '^Payload/[^/]+\.app/aoc/' | wc -l | tr -d ' ')"
+          if [ "$AOC_ENTRIES" -eq 0 ]; then
+            echo "::error::The IPA does not contain the prepared AOC content under Payload/<app>.app/aoc/. Rebuild the IPA from this prepared build; do not assume the external IMG artifact installs DLC."
+            exit 1
+          fi
+          echo "Verified $AOC_ENTRIES packaged AOC entries inside the IPA."
           shasum -a 256 "$IPA"
 
       - name: Upload IPA independently
