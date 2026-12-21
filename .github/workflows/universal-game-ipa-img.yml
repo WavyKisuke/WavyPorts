@@ -176,7 +176,7 @@ jobs:
           7zz x -y -o"$ROOT/base" "$ROOT/base.part1.rar"
           BASE="$(find "$ROOT/base" -type f \( -iname '*.xci' -o -iname '*.nsp' -o -iname '*.nsz' \) -print -quit)"
           test -n "$BASE" || { echo "::error::RAR extraction did not produce XCI/NSP/NSZ."; exit 1; }
-          if [ -n "$BASE_SHA" ]; then printf "%s  %s\\n" "$BASE_SHA" "$BASE" | sha256sum -c -; fi
+          if [ -n "$BASE_SHA" ]; then echo "$BASE_SHA  $BASE" | sha256sum -c -; fi
           "$NX_EXTRACT" "$ROOT/prod.keys" --contents "$BASE"
           EXT="$(echo "$BASE" | sed -E 's/.*(\.xci|\.nsp|\.nsz)$/\1/I')"
           cp "$BASE" "$ROOT/base-package$EXT"
