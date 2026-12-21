@@ -1,0 +1,285 @@
+name: Universal Game IPA + RomFS IMG
+
+on:
+  workflow_dispatch:
+    inputs:
+      base_url:
+        description: "Direct HTTPS download URL for the base NSP/NSZ"
+        required: true
+        type: string
+      update_url:
+        description: "Optional direct HTTPS download URL for the update NSP/NSZ"
+        required: false
+        type: string
+      dlc_url:
+        description: "Optional direct HTTPS download URL for a DLC ZIP or NSP/NSZ"
+        required: false
+        type: string
+      title_id:
+        description: "Optional 16-digit game title ID (leave blank for automatic detection)"
+        required: false
+        type: string
+      expected_base_sha256:
+        description: "Optional trusted SHA-256 for the base package"
+        required: false
+        type: string
+      expected_update_sha256:
+        description: "Optional trusted SHA-256 for the update package"
+        required: false
+        type: string
+      expected_dlc_sha256:
+        description: "Optional trusted SHA-256 for the DLC download"
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: universal-game-build-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Download, validate, build IPA and matching RomFS IMG
+    runs-on: xcode-27
+    timeout-minutes: 360
+    env:
+      BASE_URL: ${{ inputs.base_url }}
+      UPDATE_URL: ${{ inputs.update_url }}
+      DLC_URL: ${{ inputs.dlc_url }}
+      TITLE_ID: ${{ inputs.title_id }}
+      BASE_SHA256: ${{ inputs.expected_base_sha256 }}
+      UPDATE_SHA256: ${{ inputs.expected_update_sha256 }}
+      DLC_SHA256: ${{ inputs.expected_dlc_sha256 }}
+      PYTHONUNBUFFERED: "1"
+      DMSH_TARGETS: ios
+    steps:
+      - name: Checkout selected branch
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Check disk space and reclaim disposable caches
+        shell: bash
+        run: |
+          set -euo pipefail
+          df -h /
+          sudo rm -rf "$HOME/Library/Developer/Xcode/DerivedData" "$HOME/Library/Developer/Xcode/Archives" "$HOME/Library/Developer/Xcode/iOS DeviceSupport" "$HOME/Library/Developer/Xcode/DocumentationCache" "$HOME/Library/Developer/CoreSimulator/Devices" "$HOME/Library/Caches/org.swift.swiftpm" "$HOME/Library/Caches/Homebrew" "$HOME/Library/Caches/pip" "/Library/Developer/CoreSimulator/Profiles/Runtimes" "/Library/Developer/CoreSimulator/Caches"
+          xcrun simctl delete unavailable 2>/dev/null || true
+          brew cleanup -s 2>/dev/null || true
+          df -h /
+
+      - name: Check Xcode and iOS Metal toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          xcrun -sdk iphoneos metal --version
+          xcrun -sdk iphoneos metallib --version
+          xcodebuild -downloadComponent MetalToolchain
+
+      - name: Install nxnative build dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          brew install python@3.12 xcodegen zstd glslang
+          BASE_PY="$(brew --prefix python@3.12)/bin/python3.12"
+          "$BASE_PY" -m venv "$RUNNER_TEMP/universal-venv"
+          PY="$RUNNER_TEMP/universal-venv/bin/python"
+          "$PY" -m pip install --no-cache-dir --upgrade pip
+          "$PY" -m pip install --no-cache-dir google-api-python-client google-auth lz4 capstone fonttools nsz zbic "backports.zstd; python_version < '3.14'"
+          echo "PYTHON_BIN=$PY" >> "$GITHUB_ENV"
+          bash dm/tools/native_tools.sh nx_extract
+          test -x dm/tools/nx_extract_bin/nx_extract
+          df -h "$RUNNER_TEMP"
+
+      - name: Require and write prod.keys
+        shell: bash
+        env:
+          PROD_KEYS: ${{ secrets.PROD_KEYS }}
+        run: |
+          set -euo pipefail
+          if [ -z "${PROD_KEYS:-}" ]; then
+            echo "::error::Missing repository Actions secret PROD_KEYS."
+            exit 1
+          fi
+          mkdir -p "$RUNNER_TEMP/game-input" "$RUNNER_TEMP/game-output"
+          printf '%s' "$PROD_KEYS" > "$RUNNER_TEMP/game-input/prod.keys"
+          chmod 600 "$RUNNER_TEMP/game-input/prod.keys"
+          test -s "$RUNNER_TEMP/game-input/prod.keys"
+
+      - name: Download and validate direct package URLs
+        shell: bash
+        timeout-minutes: 180
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib, os, pathlib, re, subprocess, urllib.parse
+          root = pathlib.Path(os.environ["RUNNER_TEMP"]) / "game-input"
+          specs = [
+              ("base", os.environ["BASE_URL"], os.environ.get("BASE_SHA256", ""), True),
+              ("update", os.environ.get("UPDATE_URL", ""), os.environ.get("UPDATE_SHA256", ""), False),
+              ("dlc", os.environ.get("DLC_URL", ""), os.environ.get("DLC_SHA256", ""), False),
+          ]
+          manifest = []
+          for label, url, expected, required in specs:
+              if not url:
+                  if required: raise SystemExit(f"{label}: URL is required")
+                  continue
+              parsed = urllib.parse.urlparse(url)
+              if parsed.scheme != "https" or not parsed.hostname:
+                  raise SystemExit(f"{label}: only absolute HTTPS direct-download URLs are accepted")
+              target = root / (label + (".download" if label != "dlc" else ".archive"))
+              subprocess.run(["curl", "--fail", "--location", "--retry", "5", "--retry-all-errors",
+                              "--retry-delay", "8", "--connect-timeout", "30",
+                              "--max-filesize", str(100 * 1024**3), "--user-agent",
+                              "Mozilla/5.0 (compatible; GitHubActions/1.0)",
+                              "--output", str(target), url], check=True)
+              if not target.is_file() or target.stat().st_size == 0:
+                  raise SystemExit(f"{label}: empty download")
+              h = hashlib.sha256()
+              with target.open("rb") as f:
+                  head = f.read(16)
+                  h.update(head)
+                  while chunk := f.read(8 * 1024 * 1024): h.update(chunk)
+              actual = h.hexdigest()
+              if expected:
+                  if not re.fullmatch(r"[0-9a-fA-F]{64}", expected.strip()):
+                      raise SystemExit(f"{label}: expected hash must be 64 hex characters")
+                  if actual.lower() != expected.strip().lower():
+                      raise SystemExit(f"{label}: trusted SHA-256 mismatch")
+              if head.lstrip().lower().startswith((b"<!doctype html", b"<html", b"<?xml")):
+                  raise SystemExit(f"{label}: host returned a webpage, not a direct file download")
+              if label in ("base", "update") and not (head.startswith(b"PFS0") or head.startswith(b"NSZ0")):
+                  raise SystemExit(f"{label}: expected raw NSP (PFS0) or NSZ (NSZ0); received {head!r}")
+              if label == "dlc" and not (head.startswith(b"PFS0") or head.startswith(b"NSZ0") or head.startswith(b"PK\\x03\\x04") or head.startswith(b"PK\\x05\\x06") or head.startswith(b"PK\\x07\\x08")):
+                  raise SystemExit(f"dlc: expected NSP/NSZ or ZIP; received {head!r}")
+              manifest.append(f"{label}\t{target.stat().st_size}\t{actual}\n")
+              print(f"{label}: {target.stat().st_size:,} bytes; SHA-256 {actual}")
+          (root / "SHA256SUMS.txt").write_text("".join(manifest), encoding="utf-8")
+          PY
+
+      - name: Prepare NSP input folder and unpack optional DLC archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/game-input/packages" "$RUNNER_TEMP/game-input/dlc"
+          cp "$RUNNER_TEMP/game-input/base.download" "$RUNNER_TEMP/game-input/packages/base.nsp"
+          if [ -s "$RUNNER_TEMP/game-input/update.download" ]; then
+            cp "$RUNNER_TEMP/game-input/update.download" "$RUNNER_TEMP/game-input/packages/update.nsp"
+          fi
+          if [ -s "$RUNNER_TEMP/game-input/dlc.archive" ]; then
+            DLC="$RUNNER_TEMP/game-input/dlc.archive"
+            MAGIC="$(head -c 4 "$DLC")"
+            if [ "$MAGIC" = "PK\003\004" ] || [ "$(head -c 4 "$DLC" | od -An -tx1 | tr -d ' \n')" = "504b0506" ]; then
+              unzip -tq "$DLC"
+              python3 - "$DLC" "$RUNNER_TEMP/game-input/dlc" <<'PY'
+          import pathlib, sys, zipfile
+          archive, out = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
+          with zipfile.ZipFile(archive) as z:
+              base = out.resolve()
+              for item in z.infolist():
+                  dest = (out / item.filename).resolve()
+                  if not dest.is_relative_to(base):
+                      raise SystemExit(f"Unsafe ZIP path: {item.filename}")
+              z.extractall(out)
+          PY
+            elif [ "$MAGIC" = "PFS0" ] || [ "$MAGIC" = "NSZ0" ]; then
+              cp "$DLC" "$RUNNER_TEMP/game-input/dlc/dlc.nsp"
+            else
+              echo "::error::Unsupported DLC container."
+              exit 1
+            fi
+            find "$RUNNER_TEMP/game-input/dlc" -type f \( -iname '*.nsp' -o -iname '*.nsz' \) -exec cp {} "$RUNNER_TEMP/game-input/packages/" \;
+          fi
+          find "$RUNNER_TEMP/game-input/packages" -maxdepth 1 -type f -print
+          test -n "$(find "$RUNNER_TEMP/game-input/packages" -maxdepth 1 -type f \( -iname '*.nsp' -o -iname '*.nsz' \) -print -quit)"
+
+      - name: Build iOS IPA with RomFS kept separate
+        shell: bash
+        timeout-minutes: 300
+        env:
+          DM_DELETE_PACKAGES_BEFORE_IPA: "1"
+        run: |
+          set -euo pipefail
+          ARGS=()
+          if [ -n "$TITLE_ID" ]; then
+            if ! [[ "$TITLE_ID" =~ ^[0-9A-Fa-f]{16}$ ]]; then
+              echo "::error::title_id must be exactly 16 hexadecimal characters."
+              exit 1
+            fi
+            ARGS+=(--title-id "$TITLE_ID")
+          fi
+          "$PYTHON_BIN" scripts/build_ipa_from_nsp.py "$RUNNER_TEMP/game-input/packages" \
+            --keys "$RUNNER_TEMP/game-input/prod.keys" \
+            "${ARGS[@]}" --platform ios --romfs separate --gpu none --allow-other-metal \
+            --keep-extracted --build-root "$RUNNER_TEMP/game-build" \
+            --out "$RUNNER_TEMP/game-output/Universal-Game.ipa" --progress lines
+
+      - name: Locate and verify generated RomFS IMG
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          IMG="$(find "$RUNNER_TEMP/game-build" -type f -path '*/extract/v*/RomFS.img' -print -quit 2>/dev/null || true)"
+          if [ -z "$IMG" ] || [ ! -s "$IMG" ]; then
+            echo "::warning::No RomFS.img was produced or found."
+            exit 0
+          fi
+          "$PYTHON_BIN" -I dm/tools/romfs_image.py --identity "$IMG"
+          shasum -a 256 "$IMG"
+          cp "$IMG" "$RUNNER_TEMP/game-output/RomFS.img"
+
+      - name: Verify IPA package
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          IPA="$RUNNER_TEMP/game-output/Universal-Game.ipa"
+          if [ ! -s "$IPA" ]; then
+            echo "::warning::IPA was not produced."
+            exit 0
+          fi
+          unzip -t "$IPA" | tail -3
+          ls -lh "$IPA" "$RUNNER_TEMP/game-output/RomFS.img" 2>/dev/null || true
+
+      - name: Upload IPA artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: universal-game-ipa
+          path: ${{ runner.temp }}/game-output/Universal-Game.ipa
+          if-no-files-found: warn
+          compression-level: 0
+          retention-days: 7
+
+      - name: Upload matching RomFS IMG artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: universal-game-romfs-img
+          path: ${{ runner.temp }}/game-output/RomFS.img
+          if-no-files-found: warn
+          compression-level: 0
+          retention-days: 7
+
+      - name: Upload download hashes and build diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: universal-game-build-diagnostics
+          path: |
+            ${{ runner.temp }}/game-input/SHA256SUMS.txt
+            ${{ runner.temp }}/game-build/**/logs/
+          if-no-files-found: ignore
+          compression-level: 6
+          retention-days: 7
+
+      - name: Clean secrets and temporary download inputs
+        if: always()
+        shell: bash
+        run: |
+          rm -rf "$RUNNER_TEMP/game-input" "$RUNNER_TEMP/universal-venv" "$RUNNER_TEMP/game-build"
+          df -h "$RUNNER_TEMP"
