@@ -392,6 +392,7 @@ jobs:
           echo "PYTHON_BIN=$PY" >> "$GITHUB_ENV"
 
       - name: Download prepared build from Ports
+        id: download-prepared-build
         env:
           GH_TOKEN: ${{ secrets.HINOKAMI_STORAGE_TOKEN }}
         shell: bash
