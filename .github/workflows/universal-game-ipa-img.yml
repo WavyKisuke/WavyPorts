@@ -502,7 +502,7 @@ jobs:
             echo "DLC image count: $N"
             cd "$O"
             shasum -a 256 RomFS.img
-            for f in aoc/*.img; do [ -s "$f" ] && shasum -a 256 "$f"; done
+            for f in aoc/*.img; do if [ -s "$f" ]; then shasum -a 256 "$f"; fi; done
           } > "$O/SHA256SUMS.txt"
       - name: Upload matching IMG artifact
         if: always() && steps.img.outcome == 'success'
