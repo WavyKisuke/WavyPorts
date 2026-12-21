@@ -401,16 +401,16 @@ jobs:
             echo "::error::Missing Ports token or prepared-build release tag."
             exit 1
           fi
-          TRANSFER="$RUNNER_TEMP/transfer"
-          mkdir -p "$TRANSFER"
-          # Query the private release through the authenticated API, then download each
-          # asset by ID. This avoids gh release download's tag/pattern resolution path.
+          # Stream the release parts directly into zstd and tar. The previous
+          # implementation stored ~13.6 GiB of compressed parts while also expanding
+          # the archive, which could exhaust the macOS runner's disk.
           RELEASE_JSON="$RUNNER_TEMP/ports-release.json"
           gh api "repos/WavyKisuke/Ports/releases/tags/$STORAGE_TAG" > "$RELEASE_JSON"
-          python3 - "$RELEASE_JSON" "$TRANSFER" <<'PY'
-          import json, pathlib, subprocess, sys, time
+          python3 - "$RELEASE_JSON" "$RUNNER_TEMP" "$GAME_TITLE_ID" <<'PY'
+          import json, pathlib, shutil, subprocess, sys
           manifest = pathlib.Path(sys.argv[1])
-          out = pathlib.Path(sys.argv[2])
+          destination = pathlib.Path(sys.argv[2])
+          title_id = sys.argv[3]
           release = json.loads(manifest.read_text())
           assets = [a for a in release.get("assets", [])
                     if a.get("name", "").startswith("Hinokami2-build.tar.zst.part-")]
@@ -420,66 +420,109 @@ jobs:
           names = [a["name"] for a in assets]
           if len(names) != len(set(names)):
               raise SystemExit("Ports release contains duplicate archive-part names")
-          print(f"Found {len(assets)} archive part(s) in release {release.get('tag_name')}.", flush=True)
-          for asset in assets:
-              name = asset["name"]
-              expected = int(asset["size"])
-              if expected <= 0:
-                  raise SystemExit(f"{name}: GitHub reports an invalid asset size")
-              target = out / name
-              last_error = None
-              for attempt in range(1, 4):
+          if any(int(a.get("size") or 0) <= 0 for a in assets):
+              raise SystemExit("Ports release contains an archive part with an invalid size")
+          total_compressed = sum(int(a["size"]) for a in assets)
+          free = shutil.disk_usage(destination).free
+          gib = 1024 ** 3
+          print(f"Release: {release.get('tag_name')}; parts: {len(assets)}; compressed total: {total_compressed/gib:.2f} GiB", flush=True)
+          print(f"Free disk before streaming extraction: {free/gib:.2f} GiB", flush=True)
+          # Compressed parts are streamed, not stored locally. Reserve 20 GiB
+          # for the expanded game plus the subsequent iOS/Metal build.
+          minimum_free = 20 * gib
+          if free < minimum_free:
+              raise SystemExit(f"Only {free/gib:.2f} GiB free before extraction; need at least {minimum_free/gib:.1f} GiB. Cleanup did not reclaim enough disk.")
+          zstd = subprocess.Popen(["zstd", "-d", "-c"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+          tar = subprocess.Popen(["tar", "-xf", "-", "-C", str(destination)], stdin=zstd.stdout)
+          zstd.stdout.close()
+          try:
+              for asset in assets:
+                  name = asset["name"]
+                  expected = int(asset["size"])
+                  print(f"Streaming {name} ({expected:,} bytes)...", flush=True)
+                  download = subprocess.Popen(
+                      ["gh", "api", "-H", "Accept: application/octet-stream",
+                       f"repos/WavyKisuke/Ports/releases/assets/{asset['id']}"],
+                      stdout=subprocess.PIPE
+                  )
+                  actual = 0
                   try:
-                      with target.open("wb") as stream:
-                          subprocess.run(
-                              ["gh", "api", "-H", "Accept: application/octet-stream",
-                               f"repos/WavyKisuke/Ports/releases/assets/{asset['id']}"],
-                              check=True, stdout=stream
-                          )
-                      actual = target.stat().st_size
+                      while True:
+                          chunk = download.stdout.read(8 * 1024 * 1024)
+                          if not chunk:
+                              break
+                          zstd.stdin.write(chunk)
+                          actual += len(chunk)
+                      download.stdout.close()
+                      rc = download.wait()
+                      if rc:
+                          raise RuntimeError(f"GitHub download for {name} exited {rc}")
                       if actual != expected:
-                          raise RuntimeError(f"downloaded {actual:,} bytes; expected {expected:,}")
-                      print(f"Verified {name}: {actual:,} bytes", flush=True)
-                      last_error = None
-                      break
-                  except Exception as exc:
-                      last_error = exc
-                      target.unlink(missing_ok=True)
-                      print(f"Attempt {attempt}/3 failed for {name}: {exc}", flush=True)
-                      if attempt < 3:
-                          time.sleep(5 * attempt)
-              if last_error is not None:
-                  raise SystemExit(f"Could not download {name} after 3 attempts: {last_error}")
-          print("All Ports archive parts downloaded and size-verified.", flush=True)
+                          raise RuntimeError(f"{name}: streamed {actual:,} bytes; expected {expected:,}")
+                  except Exception:
+                      download.kill()
+                      download.wait()
+                      raise
+                  print(f"Verified streamed {name}: {actual:,} bytes", flush=True)
+              zstd.stdin.close()
+              zstd_rc = zstd.wait()
+              tar_rc = tar.wait()
+              if zstd_rc:
+                  raise RuntimeError(f"zstd decompression failed with exit code {zstd_rc}")
+              if tar_rc:
+                  raise RuntimeError(f"tar extraction failed with exit code {tar_rc}; check disk space and archive structure above")
+          except Exception:
+              try:
+                  zstd.stdin.close()
+              except Exception:
+                  pass
+              for process in (zstd, tar):
+                  if process.poll() is None:
+                      process.kill()
+                  process.wait()
+              raise
+          print("All archive parts streamed, size-verified, decompressed and extracted.", flush=True)
+          build = destination / f"{title_id}_build"
+          if not build.is_dir():
+              print("Expected build directory is missing. Extracted top-level entries:", flush=True)
+              for item in sorted(destination.iterdir()):
+                  print(f"  {item.name}{'/' if item.is_dir() else ''}", flush=True)
+              raise SystemExit(f"Archive did not contain expected top-level directory {build.name!r}")
+          required = [
+              build / "extract" / "v1114112" / "ExeFS" / "main",
+              build / "extract" / "v1114112" / "ExeFS" / "main.npdm",
+              build / "extract" / "v1114112" / "RomFS.img",
+          ]
+          missing = [str(p.relative_to(destination)) for p in required if not p.is_file() or p.stat().st_size == 0]
+          if missing:
+              print("Expected extracted files are missing or empty:", flush=True)
+              for item in missing:
+                  print(f"  {item}", flush=True)
+              print("Nearby extracted version paths:", flush=True)
+              for p in sorted((build / "extract").glob("*")) if (build / "extract").is_dir() else []:
+                  print(f"  {p.relative_to(destination)}", flush=True)
+              raise SystemExit("Prepared build validation failed; archive layout/version does not match v1114112.")
+          aoc_dir = build / "aoc"
+          aoc_images = sorted(aoc_dir.glob("*.img")) if aoc_dir.is_dir() else []
+          if aoc_images:
+              print(f"Verified {len(aoc_images)} DLC AOC image(s) in the transferred build.", flush=True)
+          else:
+              print("NOTICE: no DLC AOC images found; continuing with base game and update only.", flush=True)
+          print(f"Validated prepared build: {build}", flush=True)
+          print(f"Build size: {sum(p.stat().st_size for p in build.rglob('*') if p.is_file())/gib:.2f} GiB", flush=True)
+          print(f"Free disk after extraction: {shutil.disk_usage(destination).free/gib:.2f} GiB", flush=True)
           PY
-          PART_COUNT="$(find "$TRANSFER" -maxdepth 1 -type f -name 'Hinokami2-build.tar.zst.part-*' | wc -l | tr -d ' ')"
-          if [ "$PART_COUNT" -eq 0 ]; then echo "::error::No transfer archive parts found."; exit 1; fi
-          cat "$TRANSFER"/Hinokami2-build.tar.zst.part-* | zstd -d -c | tar -xf - -C "$RUNNER_TEMP"
-          BUILD="$RUNNER_TEMP/0100AD80208A8000_build"
-          test -s "$BUILD/extract/v1114112/ExeFS/main"
-          test -s "$BUILD/extract/v1114112/ExeFS/main.npdm"
-          test -s "$BUILD/extract/v1114112/RomFS.img"
-          AOC_COUNT="$(find "$BUILD/aoc" -maxdepth 1 -type f -name '*.img' 2>/dev/null | wc -l | tr -d ' ')"
-          if [ "$AOC_COUNT" -gt 0 ]; then
-            echo "Verified $AOC_COUNT DLC AOC image(s) in the transferred build."
-          else
-            echo "::notice::This prepared build has no DLC AOC images; continuing with the base game and update only."
-          fi
+          BUILD="$RUNNER_TEMP/$GAME_TITLE_ID"_build
           echo "BUILD_DIR=$BUILD" >> "$GITHUB_ENV"
           du -sh "$BUILD" "$BUILD/extract/v1114112/RomFS.img"
-          df -h "$RUNNER_TEMP"
-
-          # The compressed transfer parts are no longer needed after validation.
-          # Keeping them beside the extracted build consumed space needed by Metal.
-          rm -rf "$TRANSFER"
-          echo "Disk after removing downloaded transfer archive:"
+          echo "Disk after streaming extraction (no local compressed parts were retained):"
           df -h "$RUNNER_TEMP"
 
           FREE_BYTES="$(df -Pk "$RUNNER_TEMP" | awk 'NR==2 {print $4 * 1024}')"
           FREE_GIB="$(awk -v b="$FREE_BYTES" 'BEGIN {printf "%.1f", b/1024/1024/1024}')"
           echo "Free space before Metal compilation: $FREE_GIB GiB"
           if [ "$FREE_BYTES" -lt $((20 * 1024 * 1024 * 1024)) ]; then
-            echo "::error::macOS runner has less than 20 GiB free before compilation. Stopping before the long shader build."
+            echo "::error::macOS runner has less than 20 GiB free after extraction. Stopping before the long shader build."
             exit 1
           fi
 
