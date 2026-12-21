@@ -1,366 +1,481 @@
-name: Universal Game IPA + RomFS IMG
-
+name: Universal Game Linux + macOS IPA and RomFS IMG
 on:
   workflow_dispatch:
     inputs:
+      build_source:
+        description: "Prepare fresh game data on Linux or reuse a prepared Ports build"
+        type: choice
+        required: true
+        default: prepare
+        options: [prepare, reuse]
+      output_mode:
+        description: "Build IPA and matching IMG, or IMG only"
+        type: choice
+        required: true
+        default: ipa-and-img
+        options: [ipa-and-img, img-only]
       base_part1_url:
-        description: "Direct HTTPS download URL for USA base-game RAR part 1"
+        description: "USA base RAR volume 1 direct URL"
+        type: string
         required: true
         default: 'https://megaup.net/ed9a34b8c98f3919a46fc8fe8144c6e4?pt=OG5uOVJrcDhwZ3ZNRjZDQ3h6N2ZNMUZxUmpsd1duaExaa2hpU0VJeFNYVXJTWGszYVZFOVBRPT0%3D'
-        type: string
       base_part2_url:
-        description: "Direct HTTPS download URL for USA base-game RAR part 2"
+        description: "USA base RAR volume 2 direct URL"
+        type: string
         required: true
         default: 'https://e10.megaupdownup.org/a68c294545a1b860c4ce59469287373d/Guilty_Gear_-Strive-_Nintendo_Switch_Edition_[0100AB401F136000][v0][US](Dumped).xci.part2.rar?download_token=2bb2b6f690ee42e6bbb1142c6f321941c88c2fc04058d8382d0b9931e75aaa96'
-        type: string
       base_part3_url:
-        description: "Direct HTTPS download URL for USA base-game RAR part 3"
+        description: "USA base RAR volume 3 direct URL"
+        type: string
         required: true
         default: 'https://e10.megaupdownup.org/70a35db8fbe69bb200f4fae77c7c393a/Guilty_Gear_-Strive-_Nintendo_Switch_Edition_[0100AB401F136000][v0][US](Dumped).xci.part3.rar?download_token=84b7ff00cb659bfaeb5f158a6f2df590c1bb3e1d87f178db12e10aef1f91e432'
-        type: string
       update_url:
-        description: "Optional HTTPS download URL for update NSP/NSZ or ZIP containing NSP/NSZ"
+        description: "Optional update NSP/NSZ or ZIP URL"
+        type: string
         required: false
         default: 'https://e5.megaupdownup.org/15279c9543317f8964bb0cf570456a01/Guilty_Gear_Strive_[0100AB401F136800][v524288].nsp?download_token=4bf7a46f483264bace7b94be12014037617bd50e2c18da3af2fc30cbd301de24'
-        type: string
       dlc_url:
-        description: "Optional HTTPS download URL for DLC ZIP or NSP/NSZ"
+        description: "Optional DLC ZIP or NSP/NSZ URL"
+        type: string
         required: false
         default: 'https://e13.megaupdownup.org/ecd0aa0f269ac9597d30b0a18b910a0a/4_DLC.zip?download_token=0e09db5385e46c8ddcaab0b030d2eae69789fd3fcdfd116d5331a06f832cb618'
-        type: string
       title_id:
-        description: "Optional 16-digit game title ID (leave blank for automatic detection)"
-        required: false
+        description: "16-digit base-game title ID"
         type: string
+        required: true
+        default: "0100AB401F136000"
+      package_version:
+        description: "Extracted version folder (v524288 for this update; v0 for base only)"
+        type: string
+        required: true
+        default: "v524288"
+      prepared_build_tag:
+        description: "Optional Ports release tag when reusing a prepared build"
+        type: string
+        required: false
       expected_base_sha256:
-        description: "Optional trusted SHA-256 for the base package"
-        required: false
+        description: "Optional expected SHA-256 for reassembled base package"
         type: string
+        required: false
       expected_update_sha256:
-        description: "Optional trusted SHA-256 for the update package"
-        required: false
+        description: "Optional expected SHA-256 for update download"
         type: string
+        required: false
       expected_dlc_sha256:
-        description: "Optional trusted SHA-256 for the DLC download"
-        required: false
+        description: "Optional expected SHA-256 for DLC download"
         type: string
-
+        required: false
 permissions:
   contents: read
-
 concurrency:
   group: universal-game-build-${{ github.ref }}
   cancel-in-progress: false
-
 jobs:
-  build:
-    name: Download, validate, build IPA and matching RomFS IMG
-    runs-on: xcode-27
+  prepare:
+    if: ${{ inputs.build_source == 'prepare' }}
+    name: Linux — download, extract and prepare game data
+    runs-on: ubuntu-latest
     timeout-minutes: 360
+    outputs:
+      storage_tag: ${{ steps.stage.outputs.storage_tag }}
     env:
-      BASE_PART1_URL: ${{ inputs.base_part1_url }}
-      BASE_PART2_URL: ${{ inputs.base_part2_url }}
-      BASE_PART3_URL: ${{ inputs.base_part3_url }}
+      BASE1: ${{ inputs.base_part1_url }}
+      BASE2: ${{ inputs.base_part2_url }}
+      BASE3: ${{ inputs.base_part3_url }}
       UPDATE_URL: ${{ inputs.update_url }}
       DLC_URL: ${{ inputs.dlc_url }}
       TITLE_ID: ${{ inputs.title_id }}
-      BASE_SHA256: ${{ inputs.expected_base_sha256 }}
-      UPDATE_SHA256: ${{ inputs.expected_update_sha256 }}
-      DLC_SHA256: ${{ inputs.expected_dlc_sha256 }}
-      PYTHONUNBUFFERED: "1"
-      DMSH_TARGETS: ios
+      PACKAGE_VERSION: ${{ inputs.package_version }}
+      BASE_SHA: ${{ inputs.expected_base_sha256 }}
+      UPDATE_SHA: ${{ inputs.expected_update_sha256 }}
+      DLC_SHA: ${{ inputs.expected_dlc_sha256 }}
     steps:
-      - name: Checkout selected branch
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
         with:
           persist-credentials: false
-
-      - name: Check disk space and reclaim disposable caches
+      - name: Linux disk cleanup and preflight
         shell: bash
         run: |
           set -euo pipefail
           df -h /
-          sudo rm -rf "$HOME/Library/Developer/Xcode/DerivedData" "$HOME/Library/Developer/Xcode/Archives" "$HOME/Library/Developer/Xcode/iOS DeviceSupport" "$HOME/Library/Developer/Xcode/DocumentationCache" "$HOME/Library/Developer/CoreSimulator/Devices" "$HOME/Library/Caches/org.swift.swiftpm" "$HOME/Library/Caches/Homebrew" "$HOME/Library/Caches/pip" "/Library/Developer/CoreSimulator/Profiles/Runtimes" "/Library/Developer/CoreSimulator/Caches"
-          xcrun simctl delete unavailable 2>/dev/null || true
-          brew cleanup -s 2>/dev/null || true
-          df -h /
-
-      - name: Check Xcode and iOS Metal toolchain
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/powershell /usr/local/share/chromium
+          sudo apt-get clean
+          sudo rm -rf /var/lib/apt/lists/*
+          sudo mkdir -p /mnt/work
+          sudo chown "$USER":"$USER" /mnt/work
+          FREE="$(df -B1 /mnt/work | awk 'NR==2 {print $4}')"
+          echo "Linux free GiB: $(awk -v b="$FREE" 'BEGIN {printf "%.2f",b/1073741824}')"
+          test "$FREE" -ge $((31*1024*1024*1024)) || { echo "::error::Linux needs at least 31 GiB free."; exit 1; }
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - name: Install Linux extraction tools and compile nx_extract
         shell: bash
         run: |
           set -euo pipefail
-          xcodebuild -version
-          xcrun --sdk iphoneos --show-sdk-version
-          xcrun -sdk iphoneos metal --version
-          xcrun -sdk iphoneos metallib --version
-          xcodebuild -downloadComponent MetalToolchain
-
-      - name: Install nxnative build dependencies
-        shell: bash
-        run: |
-          set -euo pipefail
-          brew install python@3.12 xcodegen zstd glslang sevenzip
-          BASE_PY="$(brew --prefix python@3.12)/bin/python3.12"
-          "$BASE_PY" -m venv "$RUNNER_TEMP/universal-venv"
-          PY="$RUNNER_TEMP/universal-venv/bin/python"
-          "$PY" -m pip install --no-cache-dir --upgrade pip
-          "$PY" -m pip install --no-cache-dir google-api-python-client google-auth lz4 capstone fonttools nsz zbic "backports.zstd; python_version < '3.14'"
-          echo "PYTHON_BIN=$PY" >> "$GITHUB_ENV"
-          bash dm/tools/native_tools.sh nx_extract
-          test -x dm/tools/nx_extract_bin/nx_extract
-          df -h "$RUNNER_TEMP"
-
-      - name: Require and write prod.keys
-        shell: bash
+          sudo apt-get update
+          sudo apt-get install --yes clang zlib1g-dev zstd curl 7zip
+          dotnet publish dm/tools/nx_extract/nx_extract.csproj -c Release -r linux-x64 --self-contained true -o "$RUNNER_TEMP/nx-extract"
+          EXPECTED="$(python3 - <<'PY'
+          import hashlib
+          from pathlib import Path
+          p=Path("dm/tools/nx_extract")
+          print(hashlib.sha256((p/"Program.cs").read_bytes()+(p/"nx_extract.csproj").read_bytes()).hexdigest()[:16])
+          PY
+          )"
+          ACTUAL="$("$RUNNER_TEMP/nx-extract/nx_extract" --source-sha)"
+          test "$EXPECTED" = "$ACTUAL"
+          echo "NX_EXTRACT=$RUNNER_TEMP/nx-extract/nx_extract" >> "$GITHUB_ENV"
+      - name: Write prod.keys from Actions secret
         env:
           PROD_KEYS: ${{ secrets.PROD_KEYS }}
         run: |
           set -euo pipefail
-          if [ -z "${PROD_KEYS:-}" ]; then
-            echo "::error::Missing repository Actions secret PROD_KEYS."
-            exit 1
-          fi
-          mkdir -p "$RUNNER_TEMP/game-input" "$RUNNER_TEMP/game-output"
-          printf '%s' "$PROD_KEYS" > "$RUNNER_TEMP/game-input/prod.keys"
-          chmod 600 "$RUNNER_TEMP/game-input/prod.keys"
-          test -s "$RUNNER_TEMP/game-input/prod.keys"
-
-      - name: Download and validate USA base volumes, update, and DLC
-        shell: bash
+          test -n "$PROD_KEYS" || { echo "::error::Missing PROD_KEYS secret."; exit 1; }
+          mkdir -p "$RUNNER_TEMP/input"
+          printf '%s' "$PROD_KEYS" > "$RUNNER_TEMP/input/prod.keys"
+          chmod 600 "$RUNNER_TEMP/input/prod.keys"
+      - name: Download and validate USA base volumes, update and DLC
         timeout-minutes: 180
+        shell: bash
         run: |
           set -euo pipefail
           python3 - <<'PY'
-          import hashlib, os, pathlib, re, subprocess
-          root = pathlib.Path(os.environ["RUNNER_TEMP"]) / "game-input"
-          root.mkdir(parents=True, exist_ok=True)
-          specs = [
-              ("base.part1.rar", os.environ["BASE_PART1_URL"], "rar"),
-              ("base.part2.rar", os.environ["BASE_PART2_URL"], "rar"),
-              ("base.part3.rar", os.environ["BASE_PART3_URL"], "rar"),
-              ("update.download", os.environ.get("UPDATE_URL", ""), "package"),
-              ("dlc.archive", os.environ.get("DLC_URL", ""), "archive"),
-          ]
-          hashes = []
-          for name, url, kind in specs:
+          import hashlib,os,pathlib,subprocess
+          root=pathlib.Path(os.environ["RUNNER_TEMP"])/"input"
+          specs=[("base.part1.rar",os.environ["BASE1"],"rar",os.getenv("BASE_SHA","")),("base.part2.rar",os.environ["BASE2"],"rar",""),("base.part3.rar",os.environ["BASE3"],"rar",""),("update.download",os.getenv("UPDATE_URL",""),"pkg",os.getenv("UPDATE_SHA","")),("dlc.download",os.getenv("DLC_URL",""),"pkg",os.getenv("DLC_SHA",""))]
+          lines=[]
+          for name,url,kind,expected in specs:
               if not url:
-                  if name.startswith("base."):
-                      raise SystemExit(f"{name}: URL is required")
+                  if name.startswith("base."): raise SystemExit(f"{name}: URL required")
                   continue
-              if not url.startswith("https://"):
-                  raise SystemExit(f"{name}: only HTTPS URLs are accepted")
-              target = root / name
-              subprocess.run([
-                  "curl", "--fail", "--location", "--retry", "5",
-                  "--retry-all-errors", "--retry-delay", "8",
-                  "--connect-timeout", "30", "--max-filesize", str(100 * 1024**3),
-                  "--user-agent", "Mozilla/5.0 (compatible; GitHubActions/1.0)",
-                  "--output", str(target), url
-              ], check=True)
-              if not target.is_file() or target.stat().st_size == 0:
-                  raise SystemExit(f"{name}: empty download")
-              with target.open("rb") as f:
-                  head = f.read(16)
-              if head.lstrip().lower().startswith((b"<!doctype html", b"<html", b"<?xml")):
-                  raise SystemExit(f"{name}: host returned a webpage, not the file. Supply a direct download URL.")
-              if kind == "rar" and not head.startswith(b"Rar!"):
-                  raise SystemExit(f"{name}: expected a RAR volume; got {head!r}. The host URL may be a landing page.")
-              if kind == "package" and not (head.startswith(b"PFS0") or head.startswith(b"NSZ0") or head.startswith(b"PK")):
-                  raise SystemExit(f"{name}: expected an NSP, NSZ, or ZIP update package; got {head!r}")
-              if kind == "archive" and not (head.startswith(b"PFS0") or head.startswith(b"NSZ0") or head.startswith(b"PK")):
-                  raise SystemExit(f"{name}: expected an NSP, NSZ, or ZIP DLC archive; got {head!r}")
-              h = hashlib.sha256()
-              with target.open("rb") as f:
-                  for chunk in iter(lambda: f.read(8 * 1024 * 1024), b""):
-                      h.update(chunk)
-              digest = h.hexdigest()
-              hashes.append(f"{name}\t{target.stat().st_size}\t{digest}\n")
-              print(f"{name}: {target.stat().st_size:,} bytes; SHA-256 {digest}")
-          (root / "SHA256SUMS.txt").write_text("".join(hashes), encoding="utf-8")
+              if not url.startswith("https://"): raise SystemExit(f"{name}: HTTPS required")
+              p=root/name
+              subprocess.run(["curl","--fail","--location","--retry","5","--retry-all-errors","--retry-delay","8","--connect-timeout","30","-A","Mozilla/5.0","-o",str(p),url],check=True)
+              if not p.is_file() or p.stat().st_size==0: raise SystemExit(f"{name}: empty download")
+              with p.open("rb") as f: head=f.read(16)
+              if head.lstrip().lower().startswith((b"<html",b"<!doctype",b"<?xml")): raise SystemExit(f"{name}: host returned HTML, not a file")
+              if kind=="rar" and not head.startswith(b"Rar!"): raise SystemExit(f"{name}: not a RAR volume ({head!r})")
+              if kind=="pkg" and not head.startswith((b"PFS0",b"NSZ0",b"PK")): raise SystemExit(f"{name}: not NSP/NSZ/ZIP ({head!r})")
+              h=hashlib.sha256()
+              with p.open("rb") as f:
+                  for chunk in iter(lambda:f.read(8*1024*1024),b""): h.update(chunk)
+              digest=h.hexdigest()
+              if expected and digest.lower()!=expected.lower(): raise SystemExit(f"{name}: SHA-256 mismatch")
+              lines.append(f"{name}\t{p.stat().st_size}\t{digest}\n")
+              print(f"{name}: {p.stat().st_size:,} bytes SHA-256 {digest}")
+          (root/"SHA256SUMS.txt").write_text("".join(lines))
           PY
-
-      - name: Reassemble and extract multipart USA base game
+      - name: Reassemble and inspect USA base package
         shell: bash
         run: |
           set -euo pipefail
-          ROOT="$RUNNER_TEMP/game-input"
-          BASE_OUT="$ROOT/extracted-base"
-          PKG="$ROOT/packages"
-          mkdir -p "$BASE_OUT" "$PKG"
-          for part in 1 2 3; do
-            test -s "$ROOT/base.part${part}.rar" || {
-              echo "::error::Missing base-game RAR part ${part}."
-              exit 1
-            }
-          done
+          ROOT="$RUNNER_TEMP/input"
+          mkdir -p "$ROOT/base"
           7zz t "$ROOT/base.part1.rar"
-          7zz x -y -o"$BASE_OUT" "$ROOT/base.part1.rar"
-          find "$BASE_OUT" -type f -print
-          BASE_PACKAGE="$(find "$BASE_OUT" -type f \( -iname '*.xci' -o -iname '*.nsp' -o -iname '*.nsz' \) -print -quit)"
-          if [ -z "$BASE_PACKAGE" ]; then
-            echo "::error::The reassembled RAR did not contain an XCI, NSP, or NSZ package."
-            exit 1
-          fi
-          MAGIC="$(head -c 4 "$BASE_PACKAGE")"
-          XCI_MAGIC="$(dd if="$BASE_PACKAGE" bs=1 skip=256 count=4 2>/dev/null)"
-          if [ "$XCI_MAGIC" = "HEAD" ]; then
-            cp "$BASE_PACKAGE" "$PKG/base.xci"
-          else
-            case "$MAGIC" in
-              PFS0) cp "$BASE_PACKAGE" "$PKG/base.nsp" ;;
-              NSZ0) cp "$BASE_PACKAGE" "$PKG/base.nsz" ;;
-              *) echo "::error::Unsupported base package signature (first bytes: $MAGIC; XCI header: $XCI_MAGIC)"; exit 1 ;;
-            esac
-          fi
-          echo "Base package staged: $(basename "$BASE_PACKAGE")"
-
-      - name: Extract and stage update and DLC archives
+          7zz x -y -o"$ROOT/base" "$ROOT/base.part1.rar"
+          BASE="$(find "$ROOT/base" -type f \( -iname '*.xci' -o -iname '*.nsp' -o -iname '*.nsz' \) -print -quit)"
+          test -n "$BASE" || { echo "::error::RAR extraction did not produce XCI/NSP/NSZ."; exit 1; }
+          "$NX_EXTRACT" "$ROOT/prod.keys" --contents "$BASE"
+          EXT="$(echo "$BASE" | sed -E 's/.*(\.xci|\.nsp|\.nsz)$/\1/I')"
+          cp "$BASE" "$ROOT/base-package$EXT"
+          rm -rf "$ROOT/base" "$ROOT"/base.part*.rar
+      - name: Stage update and DLC packages
         shell: bash
         run: |
           set -euo pipefail
-          ROOT="$RUNNER_TEMP/game-input"
-          PKG="$ROOT/packages"
-          mkdir -p "$PKG" "$ROOT/extracted-update" "$ROOT/extracted-dlc"
-
-          safe_unzip() {
-            local archive="$1" destination="$2"
-            python3 - "$archive" "$destination" <<'PY'
-          import pathlib, stat, sys, zipfile
-          archive, out = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
-          out.mkdir(parents=True, exist_ok=True)
-          base = out.resolve()
-          with zipfile.ZipFile(archive) as z:
-              for item in z.infolist():
-                  dest = (out / item.filename).resolve()
-                  mode = item.external_attr >> 16
-                  if not dest.is_relative_to(base):
-                      raise SystemExit(f"Unsafe ZIP path: {item.filename}")
-                  if stat.S_ISLNK(mode):
-                      raise SystemExit(f"ZIP symlink is not allowed: {item.filename}")
-              z.extractall(out)
-          PY
-          }
-
-          stage_single() {
-            local source="$1" group="$2" destination="$3"
-            local magic zip_magic
-            magic="$(head -c 4 "$source")"
+          ROOT="$RUNNER_TEMP/input"
+          mkdir -p "$ROOT/update" "$ROOT/dlc" "$ROOT/packages" "$ROOT/dlc-packages"
+          stage() {
+            local src="$1" out="$2" label="$3" magic
+            magic="$(head -c 4 "$src")"
             case "$magic" in
-              PFS0) cp "$source" "$PKG/$group.nsp" ;;
-              NSZ0) cp "$source" "$PKG/$group.nsz" ;;
-              *)
-                zip_magic="$(head -c 4 "$source" | od -An -tx1 | tr -d ' \n')"
-                case "$zip_magic" in
-                  504b0304|504b0506|504b0708) safe_unzip "$source" "$destination" ;;
-                  *) echo "::error::$group is not an NSP, NSZ, or ZIP archive."; exit 1 ;;
-                esac
-                ;;
+              PFS0) cp "$src" "$out/$label.nsp" ;;
+              NSZ0) cp "$src" "$out/$label.nsz" ;;
+              *) unzip -tq "$src"; unzip -q "$src" -d "$out" ;;
             esac
-            while IFS= read -r -d '' file; do
-              case "$(head -c 4 "$file")" in
-                PFS0) cp "$file" "$PKG/$group-$(basename "$file" .nsp).nsp" ;;
-                NSZ0) cp "$file" "$PKG/$group-$(basename "$file" .nsz).nsz" ;;
-              esac
-            done < <(find "$destination" -type f \( -iname '*.nsp' -o -iname '*.nsz' \) -print0)
           }
-
+          BASE="$(find "$ROOT" -maxdepth 1 -name 'base-package*' -print -quit)"
+          cp "$BASE" "$ROOT/packages/base${BASE##*.}"
           if [ -s "$ROOT/update.download" ]; then
-            stage_single "$ROOT/update.download" update "$ROOT/extracted-update"
+            stage "$ROOT/update.download" "$ROOT/update" update
+            mapfile -d '' U < <(find "$ROOT/update" -type f \( -iname '*.nsp' -o -iname '*.nsz' \) -print0)
+            [ "${#U[@]}" -eq 1 ] || { echo "::error::Expected one update NSP/NSZ; found ${#U[@]}."; exit 1; }
+            cp "${U[0]}" "$ROOT/packages/update.${U[0]##*.}"
           fi
-          if [ -s "$ROOT/dlc.archive" ]; then
-            stage_single "$ROOT/dlc.archive" dlc "$ROOT/extracted-dlc"
+          if [ -s "$ROOT/dlc.download" ]; then
+            stage "$ROOT/dlc.download" "$ROOT/dlc" dlc
+            mapfile -d '' D < <(find "$ROOT/dlc" -type f \( -iname '*.nsp' -o -iname '*.nsz' \) -print0)
+            [ "${#D[@]}" -gt 0 ] || { echo "::error::DLC archive has no NSP/NSZ packages."; exit 1; }
+            for f in "${D[@]}"; do cp "$f" "$ROOT/dlc-packages/$(basename "$f")"; done
           fi
-
-          echo "Staged packages:"
-          find "$PKG" -maxdepth 1 -type f -print
-          if ! find "$PKG" -maxdepth 1 -type f \( -iname '*.xci' -o -iname '*.nsp' -o -iname '*.nsz' \) -print -quit | grep -q .; then
-            echo "::error::No supported base/update/DLC packages were staged."
-            exit 1
-          fi
-
-      - name: Build iOS IPA with RomFS kept separate
+      - name: Extract merged base and update RomFS on Linux
         shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$TITLE_ID" =~ ^[0-9A-Fa-f]{16}$ ]] || { echo "::error::title_id must be 16 hex digits."; exit 1; }
+          [[ "$PACKAGE_VERSION" =~ ^v[0-9]+$ ]] || { echo "::error::package_version must be v followed by digits."; exit 1; }
+          ROOT="$RUNNER_TEMP/input"
+          BUILD="/mnt/work/${TITLE_ID}_build"
+          VERSION="$BUILD/extract/$PACKAGE_VERSION"
+          mkdir -p "$VERSION"
+          BASE="$(find "$ROOT/packages" -maxdepth 1 -name 'base.*' -print -quit)"
+          UPDATE="$(find "$ROOT/packages" -maxdepth 1 -name 'update.*' -print -quit)"
+          if [ -n "$UPDATE" ]; then
+            "$NX_EXTRACT" "$ROOT/prod.keys" "$BASE" "$UPDATE" "$VERSION" --app "$TITLE_ID" --romfs-image
+          else
+            "$NX_EXTRACT" "$ROOT/prod.keys" "$BASE" - "$VERSION" --app "$TITLE_ID" --romfs-image
+          fi
+          test -s "$VERSION/ExeFS/main"
+          test -s "$VERSION/ExeFS/main.npdm"
+          test -s "$VERSION/RomFS.img"
+          test -s "$VERSION/control.nacp"
+      - name: Extract DLC AOC images on Linux
+        shell: bash
+        run: |
+          set -euo pipefail
+          ROOT="$RUNNER_TEMP/input"
+          SRC="$ROOT/dlc-packages"
+          BUILD="/mnt/work/${TITLE_ID}_build"
+          mkdir -p "$BUILD/aoc"
+          if [ -d "$SRC" ] && find "$SRC" -type f \( -iname '*.nsp' -o -iname '*.nsz' \) -print -quit | grep -q .; then
+            python3 - "$NX_EXTRACT" "$ROOT/prod.keys" "$SRC" "$BUILD/aoc" "$TITLE_ID" <<'PY'
+          import pathlib,re,subprocess,sys,hashlib
+          nx,keys,src,out,base=sys.argv[1:]
+          src,out=pathlib.Path(src),pathlib.Path(out)
+          app=int(base,16); aoc_base=(app & ~0xFFF)+0x1000; seen=set()
+          for pkg in sorted(p for p in src.rglob("*") if p.is_file() and p.suffix.lower() in (".nsp",".nsz")):
+              r=subprocess.run([nx,keys,"--contents",str(pkg)],capture_output=True,text=True)
+              if r.returncode: raise SystemExit(r.stdout+r.stderr)
+              ids=sorted(set(re.findall(r"(?im)^content AddOnContent ([0-9a-f]{16})\s",r.stdout+r.stderr)))
+              if not ids: raise SystemExit(f"No AddOnContent IDs in {pkg.name}; refusing to guess.")
+              for tid in ids:
+                  index=int(tid,16)-aoc_base
+                  if not 0<index<=2000 or index in seen: raise SystemExit(f"Invalid/duplicate DLC index for {tid}.")
+                  seen.add(index); image=out/f"{index}.img"
+                  p=subprocess.run([nx,keys,"--aoc",str(pkg),str(image),tid,"--romfs-image"])
+                  if p.returncode or not image.is_file() or image.stat().st_size<=399: raise SystemExit(f"DLC extraction failed/empty: {pkg.name} {tid}")
+          hashes={}
+          for p in sorted(out.glob("*.img")):
+              h=hashlib.sha256()
+              with p.open("rb") as f:
+                  for chunk in iter(lambda:f.read(8*1024*1024),b""): h.update(chunk)
+              digest=h.hexdigest()
+              if digest in hashes: raise SystemExit(f"Duplicate DLC images: {p.name} and {hashes[digest]}")
+              hashes[digest]=p.name
+          print(f"Extracted and validated {len(hashes)} DLC image(s).")
+          PY
+          fi
+      - name: Verify prepared build and transfer to Ports
+        id: stage
+        env:
+          GH_TOKEN: ${{ secrets.HINOKAMI_STORAGE_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          BUILD="/mnt/work/${TITLE_ID}_build"
+          test -s "$BUILD/extract/$PACKAGE_VERSION/RomFS.img"
+          test -s "$BUILD/extract/$PACKAGE_VERSION/ExeFS/main"
+          rm -rf "$RUNNER_TEMP/input"
+          test -n "$GH_TOKEN" || { echo "::error::Missing HINOKAMI_STORAGE_TOKEN for private Ports repository."; exit 1; }
+          TAG="universal-game-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          ARCHIVE="$RUNNER_TEMP/Universal-Game-build.tar.zst"
+          tar -C /mnt/work -cf - "${TITLE_ID}_build" | zstd -T0 -3 -o "$ARCHIVE"
+          split -b 1800m "$ARCHIVE" "$RUNNER_TEMP/Universal-Game-build.tar.zst.part-"
+          gh release create "$TAG" "$RUNNER_TEMP"/Universal-Game-build.tar.zst.part-* --repo WavyKisuke/Ports --title "Universal prepared game $TITLE_ID $PACKAGE_VERSION" --notes "Linux-prepared game data. Title ID=$TITLE_ID; version=$PACKAGE_VERSION; run=$GITHUB_RUN_ID."
+          echo "storage_tag=$TAG" >> "$GITHUB_OUTPUT"
+  build:
+    if: ${{ always() && !cancelled() && (needs.prepare.result == 'success' || needs.prepare.result == 'skipped') }}
+    name: macOS — receive Linux build, compile Metal shaders and package IPA/IMG
+    needs: prepare
+    runs-on: xcode-27
+    timeout-minutes: 360
+    env:
+      TITLE_ID: ${{ inputs.title_id }}
+      PACKAGE_VERSION: ${{ inputs.package_version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: macOS disk cleanup and preflight
+        shell: bash
+        run: |
+          set -euo pipefail
+          df -h /
+          ACTIVE="$(cd "$(xcode-select -p)" && pwd -P)"
+          shopt -s nullglob
+          for APP in /Applications/Xcode*.app; do
+            [ -d "$APP/Contents/Developer" ] || continue
+            OTHER="$(cd "$APP/Contents/Developer" && pwd -P)"
+            [ "$OTHER" = "$ACTIVE" ] || sudo rm -rf "$APP"
+          done
+          shopt -u nullglob
+          sudo rm -rf "$HOME/Library/Developer/Xcode/DerivedData" "$HOME/Library/Developer/Xcode/Archives" "$HOME/Library/Developer/Xcode/iOS DeviceSupport" "$HOME/Library/Developer/Xcode/DocumentationCache" "$HOME/Library/Developer/CoreSimulator/Devices" "$HOME/Library/Developer/CoreSimulator/Caches" "$HOME/Library/Developer/CoreSimulator/Volumes" "$HOME/Library/Caches/org.swift.swiftpm" "$HOME/Library/Caches/Homebrew" "$HOME/Library/Caches/pip" "/Library/Developer/CoreSimulator/Profiles/Runtimes" "/Library/Developer/CoreSimulator/Caches" "/Library/Developer/CoreSimulator/Volumes" "/usr/local/lib/android" "/Users/runner/.gradle/caches" || true
+          xcrun simctl delete unavailable 2>/dev/null || true
+          brew cleanup -s 2>/dev/null || true
+          FREE="$(df -Pk "$RUNNER_TEMP" | awk 'NR==2 {print $4*1024}')"
+          echo "macOS free GiB: $(awk -v b="$FREE" 'BEGIN {printf "%.1f",b/1073741824}')"
+          test "$FREE" -ge $((20*1024*1024*1024)) || { echo "::error::macOS needs at least 20 GiB free."; exit 1; }
+      - name: Verify Xcode and install zstd
+        run: |
+          set -euo pipefail
+          sw_vers
+          xcodebuild -version
+          xcodebuild -showsdks
+          brew install zstd
+      - name: Install iOS Metal build toolchain
+        if: ${{ inputs.output_mode != 'img-only' }}
+        run: |
+          set -euo pipefail
+          xcodebuild -downloadComponent MetalToolchain
+          xcrun --sdk iphoneos --show-sdk-version
+          xcrun -sdk iphoneos metal --version
+          xcrun -sdk iphoneos metallib --version
+          brew install python@3.12 xcodegen glslang
+          BASE_PY="$(brew --prefix python@3.12)/bin/python3.12"
+          "$BASE_PY" -m venv "$RUNNER_TEMP/universal-venv"
+          PY="$RUNNER_TEMP/universal-venv/bin/python"
+          "$PY" -m pip install --no-cache-dir --upgrade pip
+          "$PY" -m pip install --no-cache-dir lz4 "capstone>=5,<6" fonttools nsz zbic "backports.zstd; python_version < '3.14'"
+          echo "PYTHON_BIN=$PY" >> "$GITHUB_ENV"
+      - name: Resolve prepared Ports release
+        id: resolve
+        env:
+          GH_TOKEN: ${{ secrets.HINOKAMI_STORAGE_TOKEN }}
+          NEW_TAG: ${{ needs.prepare.outputs.storage_tag }}
+          REQUESTED_TAG: ${{ inputs.prepared_build_tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -n "$NEW_TAG" ]; then TAG="$NEW_TAG"
+          elif [ -n "$REQUESTED_TAG" ]; then TAG="$REQUESTED_TAG"
+          else
+            test -n "$GH_TOKEN" || { echo "::error::Missing HINOKAMI_STORAGE_TOKEN."; exit 1; }
+            gh api "repos/WavyKisuke/Ports/releases?per_page=100" > "$RUNNER_TEMP/releases.json"
+            TAG="$(python3 - "$RUNNER_TEMP/releases.json" <<'PY'
+          import json,sys
+          rs=json.load(open(sys.argv[1]))
+          xs=[r for r in rs if not r.get("draft") and not r.get("prerelease") and r.get("tag_name","").startswith("universal-game-") and any(a.get("name","").startswith("Universal-Game-build.tar.zst.part-") for a in r.get("assets",[]))]
+          xs.sort(key=lambda r:r.get("published_at") or r.get("created_at") or "",reverse=True)
+          if not xs: raise SystemExit("No universal prepared build in Ports; run build_source=prepare first.")
+          print(xs[0]["tag_name"])
+          PY
+          )"
+          fi
+          test -n "$GH_TOKEN" || { echo "::error::Missing HINOKAMI_STORAGE_TOKEN."; exit 1; }
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+      - name: Stream prepared build from Ports onto macOS
+        id: receive
+        env:
+          GH_TOKEN: ${{ secrets.HINOKAMI_STORAGE_TOKEN }}
+          TAG: ${{ steps.resolve.outputs.tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh api "repos/WavyKisuke/Ports/releases/tags/$TAG" > "$RUNNER_TEMP/release.json"
+          python3 - "$RUNNER_TEMP/release.json" "$RUNNER_TEMP" "$TITLE_ID" "$PACKAGE_VERSION" <<'PY'
+          import json,pathlib,shutil,subprocess,sys
+          data=json.load(open(sys.argv[1])); dst=pathlib.Path(sys.argv[2]); tid=sys.argv[3]; ver=sys.argv[4]
+          assets=sorted((a for a in data.get("assets",[]) if a.get("name","").startswith("Universal-Game-build.tar.zst.part-")),key=lambda a:a["name"])
+          if not assets: raise SystemExit("No universal build archive parts in Ports release.")
+          if shutil.disk_usage(dst).free<20*1024**3: raise SystemExit("Less than 20 GiB free before extraction.")
+          z=subprocess.Popen(["zstd","-d","-c"],stdin=subprocess.PIPE,stdout=subprocess.PIPE)
+          t=subprocess.Popen(["tar","-xf","-","-C",str(dst)],stdin=z.stdout); z.stdout.close()
+          try:
+              for a in assets:
+                  p=subprocess.Popen(["gh","api","-H","Accept: application/octet-stream",f"repos/WavyKisuke/Ports/releases/assets/{a['id']}"],stdout=subprocess.PIPE)
+                  n=0
+                  for chunk in iter(lambda:p.stdout.read(8*1024*1024),b""): z.stdin.write(chunk); n+=len(chunk)
+                  p.stdout.close(); rc=p.wait()
+                  if rc or n!=int(a["size"]): raise RuntimeError(f"Asset {a['name']} download/size validation failed ({n}/{a['size']}).")
+              z.stdin.close()
+              if z.wait()!=0 or t.wait()!=0: raise RuntimeError("zstd/tar prepared-build extraction failed.")
+          except Exception:
+              try: z.stdin.close()
+              except Exception: pass
+              for p in (z,t):
+                  if p.poll() is None: p.kill()
+                  p.wait()
+              raise
+          b=dst/f"{tid}_build"; v=b/"extract"/ver
+          for p in (v/"ExeFS"/"main",v/"ExeFS"/"main.npdm",v/"RomFS.img"):
+              if not p.is_file() or not p.stat().st_size: raise SystemExit(f"Prepared build missing: {p}")
+          aoc=list((b/"aoc").glob("*.img")) if (b/"aoc").is_dir() else []
+          if any(p.stat().st_size<=399 for p in aoc): raise SystemExit("Prepared DLC contains an empty/placeholder AOC image.")
+          print(f"Received and validated {b.name}; {len(aoc)} DLC image(s).")
+          PY
+          echo "BUILD_DIR=$RUNNER_TEMP/${TITLE_ID}_build" >> "$GITHUB_ENV"
+          df -h "$RUNNER_TEMP"
+      - name: Build unsigned iOS IPA
+        if: ${{ inputs.output_mode != 'img-only' }}
         timeout-minutes: 300
         env:
-          DM_DELETE_PACKAGES_AFTER_EXTRACTION: "1"
+          PYTHONUNBUFFERED: "1"
         run: |
           set -euo pipefail
-          ARGS=()
-          if [ -n "$TITLE_ID" ]; then
-            if ! [[ "$TITLE_ID" =~ ^[0-9A-Fa-f]{16}$ ]]; then
-              echo "::error::title_id must be exactly 16 hexadecimal characters."
-              exit 1
-            fi
-            ARGS+=(--title-id "$TITLE_ID")
-          fi
-          "$PYTHON_BIN" scripts/build_ipa_from_nsp.py "$RUNNER_TEMP/game-input/packages" \
-            --keys "$RUNNER_TEMP/game-input/prod.keys" \
-            "${ARGS[@]}" --platform ios --romfs separate --gpu none --allow-other-metal \
-            --keep-extracted --build-root "$RUNNER_TEMP/game-build" \
-            --out "$RUNNER_TEMP/game-output/Universal-Game.ipa" --progress lines
-
-      - name: Locate and verify generated RomFS IMG
-        if: always()
-        shell: bash
-        run: |
-          set -euo pipefail
-          IMG="$(find "$RUNNER_TEMP/game-build" -type f -path '*/extract/v*/RomFS.img' -print -quit 2>/dev/null || true)"
-          if [ -z "$IMG" ] || [ ! -s "$IMG" ]; then
-            echo "::warning::No RomFS.img was produced or found."
-            exit 0
-          fi
-          "$PYTHON_BIN" -I dm/tools/romfs_image.py --identity "$IMG"
-          shasum -a 256 "$IMG"
-          cp "$IMG" "$RUNNER_TEMP/game-output/RomFS.img"
-
-      - name: Verify IPA package
-        if: always()
-        shell: bash
-        run: |
-          set -euo pipefail
-          IPA="$RUNNER_TEMP/game-output/Universal-Game.ipa"
-          if [ ! -s "$IPA" ]; then
-            echo "::warning::IPA was not produced."
-            exit 0
-          fi
-          unzip -t "$IPA" | tail -3
-          ls -lh "$IPA" "$RUNNER_TEMP/game-output/RomFS.img" 2>/dev/null || true
-
+          mkdir -p "$RUNNER_TEMP/output"
+          "$PYTHON_BIN" scripts/build_ipa_from_nsp.py "$BUILD_DIR" --title-id "$TITLE_ID" --package "$PACKAGE_VERSION" --platform ios --gpu none --allow-other-metal --romfs separate --keep-extracted --out "$RUNNER_TEMP/output/Universal-Game.ipa" --progress lines
       - name: Upload IPA artifact
-        if: always()
+        if: ${{ always() && inputs.output_mode != 'img-only' }}
         uses: actions/upload-artifact@v4
         with:
           name: universal-game-ipa
-          path: ${{ runner.temp }}/game-output/Universal-Game.ipa
+          path: ${{ runner.temp }}/output/Universal-Game.ipa
           if-no-files-found: warn
           compression-level: 0
-          retention-days: 7
-
-      - name: Upload matching RomFS IMG artifact
-        if: always()
+          retention-days: 90
+      - name: Prepare matching RomFS IMG and DLC image set
+        id: img
+        if: always() && steps.receive.outcome == 'success'
+        shell: bash
+        run: |
+          set -euo pipefail
+          B="$RUNNER_TEMP/${TITLE_ID}_build"
+          V="$B/extract/$PACKAGE_VERSION"
+          O="$RUNNER_TEMP/output/Universal-Game-IMG"
+          mkdir -p "$O/aoc"
+          test -s "$V/RomFS.img"
+          ln "$V/RomFS.img" "$O/RomFS.img"
+          N=0
+          if [ -d "$B/aoc" ]; then
+            for f in "$B"/aoc/*.img; do
+              [ -s "$f" ] || continue
+              ln "$f" "$O/aoc/$(basename "$f")"
+              N=$((N+1))
+            done
+          fi
+          {
+            echo "Title ID: $TITLE_ID"
+            echo "Package version: $PACKAGE_VERSION"
+            echo "Source: same Linux-prepared build used by IPA job"
+            echo "DLC image count: $N"
+            cd "$O"
+            shasum -a 256 RomFS.img
+            for f in aoc/*.img; do [ -s "$f" ] && shasum -a 256 "$f"; done
+          } > "$O/SHA256SUMS.txt"
+      - name: Upload matching IMG artifact
+        if: always() && steps.img.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
           name: universal-game-romfs-img
-          path: ${{ runner.temp }}/game-output/RomFS.img
+          path: ${{ runner.temp }}/output/Universal-Game-IMG/
           if-no-files-found: warn
           compression-level: 0
-          retention-days: 7
-
-      - name: Upload download hashes and build diagnostics
+          retention-days: 90
+      - name: Upload build diagnostics
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: universal-game-build-diagnostics
           path: |
-            ${{ runner.temp }}/game-input/SHA256SUMS.txt
-            ${{ runner.temp }}/game-build/**/logs/
+            ${{ runner.temp }}/release.json
+            ${{ runner.temp }}/releases.json
+            ${{ runner.temp }}/${{ inputs.title_id }}_build/logs/
           if-no-files-found: ignore
-          compression-level: 6
-          retention-days: 7
-
-      - name: Clean secrets and temporary download inputs
+          retention-days: 30
+      - name: Final disk report and cleanup
         if: always()
         shell: bash
         run: |
-          rm -rf "$RUNNER_TEMP/game-input" "$RUNNER_TEMP/universal-venv" "$RUNNER_TEMP/game-build"
+          rm -rf "$RUNNER_TEMP/universal-venv" "$RUNNER_TEMP/${TITLE_ID}_build"
           df -h "$RUNNER_TEMP"
