@@ -1,0 +1,57 @@
+{
+  "id": "guilty-gear-strive",
+  "name": "Guilty Gear -Strive-",
+  "platform": "Nintendo Switch",
+  "title_id": "0100AB401F136000",
+  "base_game": {
+    "title_id": "0100AB401F136000",
+    "region_label": "JP",
+    "format": "xcz",
+    "url": "https://sakurashop.st/files/G/Guilty%20Gear%20-Strive-%20Nintendo/Guilty%20Gear%20-Strive-%20Nintendo%20Switch%20Edition%20%5BJP%5D%5B0100AB401F136000%5D.xcz#Guilty%20Gear%20-Strive-%20Nintendo%20Switch%20Edition%20%5BJP%5D%5B0100AB401F136000%5D.xcz"
+  },
+  "update": {
+    "title_id": "0100AB401F136800",
+    "version": "v458752",
+    "region_label": "US",
+    "format": "nsz",
+    "url": "https://sakurashop.st/files/G/Guilty%20Gear%20-Strive/GUILTY%20GEAR%20STRIVE%20%5B0100AB401F136800%5D%5Bv458752%5D%5BUPD1.07%5D%5BUS%5D.nsz"
+  },
+  "dlc": [
+    {
+      "part": 1,
+      "name": "Additional Colors",
+      "title_id": "0100AB401F137001",
+      "version": "v0",
+      "format": "nsz",
+      "url": "https://sakurashop.st/files/G/Guilty%20Gear%20-Strive/Guilty%20Gear%20Strive%20%5BDLC%20Additional%20Colors%5D%20%5B0100AB401F137001%5D%5Bv0%5D.nsz"
+    },
+    {
+      "part": 2,
+      "name": "Venom",
+      "title_id": "0100AB401F137002",
+      "version": "v0",
+      "format": "nsz",
+      "url": "https://sakurashop.st/files/G/Guilty%20Gear%20-Strive/Guilty%20Gear%20Strive%20%5BDLC%20Venom%5D%20%5B0100AB401F137002%5D%5Bv0%5D.nsz"
+    },
+    {
+      "part": 3,
+      "name": "Unika",
+      "title_id": "0100AB401F137003",
+      "version": "v0",
+      "format": "nsz",
+      "url": "https://sakurashop.st/files/G/Guilty%20Gear%20-Strive/Guilty%20Gear%20Strive%20%5BDLC%20Unika%5D%20%5B0100AB401F137003%5D%5Bv0%5D.nsz"
+    },
+    {
+      "part": 4,
+      "name": "Lucy",
+      "title_id": "0100AB401F137004",
+      "version": "v0",
+      "format": "nsz",
+      "url": "https://sakurashop.st/files/G/Guilty%20Gear%20-Strive/Guilty%20Gear%20Strive%20%5BDLC%20Lucy%5D%20%5B0100AB401F137004%5D%5Bv0%5D.nsz"
+    }
+  ],
+  "notes": [
+    "The base game is labeled JP while the update is labeled US; verify compatibility during title/content validation before merging.",
+    "Keep each DLC package independently identifiable through extraction and staging."
+  ]
+}
