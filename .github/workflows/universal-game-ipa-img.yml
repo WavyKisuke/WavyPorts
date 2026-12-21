@@ -142,7 +142,14 @@ jobs:
           set -euo pipefail
           python3 - <<'PY'
           import hashlib,os,pathlib,subprocess
+          from urllib.parse import urlparse
           root=pathlib.Path(os.environ["RUNNER_TEMP"])/"input"
+          # Guilty Gear USA BASE1 must use the direct e2 file URL, not the
+          # older megaup.net share/redirect URL that returned an HTML page.
+          if os.environ.get("TITLE_ID","").upper()=="0100AB401F136000":
+              u=urlparse(os.environ.get("BASE1",""))
+              if u.hostname!="e2.megaupdownup.org" or "part1.rar" not in u.path.lower():
+                  raise SystemExit("base.part1.rar: use the current USA direct-download URL on e2.megaupdownup.org (part1.rar); the older megaup.net URL returns an HTML download page.")
           specs=[("base.part1.rar",os.environ["BASE1"],"rar",""),("base.part2.rar",os.environ["BASE2"],"rar",""),("base.part3.rar",os.environ["BASE3"],"rar",""),("update.download",os.getenv("UPDATE_URL",""),"pkg",os.getenv("UPDATE_SHA","")),("dlc.download",os.getenv("DLC_URL",""),"pkg",os.getenv("DLC_SHA",""))]
           lines=[]
           for name,url,kind,expected in specs:
@@ -151,7 +158,7 @@ jobs:
                   continue
               if not url.startswith("https://"): raise SystemExit(f"{name}: HTTPS required")
               p=root/name
-              subprocess.run(["curl","--fail","--location","--retry","5","--retry-all-errors","--retry-delay","8","--connect-timeout","30","-A","Mozilla/5.0","-o",str(p),url],check=True)
+              subprocess.run(["curl","--fail","--location","--retry","5","--retry-all-errors","--retry-delay","8","--connect-timeout","30","--http1.1","--compressed","-A","Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36","-o",str(p),url],check=True)
               if not p.is_file() or p.stat().st_size==0: raise SystemExit(f"{name}: empty download")
               with p.open("rb") as f: head=f.read(16)
               if head.lstrip().lower().startswith((b"<html",b"<!doctype",b"<?xml")): raise SystemExit(f"{name}: host returned HTML, not a file")
