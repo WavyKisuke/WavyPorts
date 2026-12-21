@@ -197,7 +197,7 @@ jobs:
             esac
           }
           BASE="$(find "$ROOT" -maxdepth 1 -name 'base-package*' -print -quit)"
-          cp "$BASE" "$ROOT/packages/base${BASE##*.}"
+          cp "$BASE" "$ROOT/packages/base.${BASE##*.}"
           if [ -s "$ROOT/update.download" ]; then
             stage "$ROOT/update.download" "$ROOT/update" update
             mapfile -d '' U < <(find "$ROOT/update" -type f \( -iname '*.nsp' -o -iname '*.nsz' \) -print0)
