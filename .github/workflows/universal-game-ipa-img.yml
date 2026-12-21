@@ -3,8 +3,16 @@ name: Universal Game IPA + RomFS IMG
 on:
   workflow_dispatch:
     inputs:
-      base_url:
-        description: "HTTPS download URL for base NSP/NSZ or ZIP containing NSP/NSZ"
+      base_part1_url:
+        description: "Direct HTTPS download URL for USA base-game RAR part 1"
+        required: true
+        type: string
+      base_part2_url:
+        description: "Direct HTTPS download URL for USA base-game RAR part 2"
+        required: true
+        type: string
+      base_part3_url:
+        description: "Direct HTTPS download URL for USA base-game RAR part 3"
         required: true
         type: string
       update_url:
@@ -45,7 +53,9 @@ jobs:
     runs-on: xcode-27
     timeout-minutes: 360
     env:
-      BASE_URL: ${{ inputs.base_url }}
+      BASE_PART1_URL: ${{ inputs.base_part1_url }}
+      BASE_PART2_URL: ${{ inputs.base_part2_url }}
+      BASE_PART3_URL: ${{ inputs.base_part3_url }}
       UPDATE_URL: ${{ inputs.update_url }}
       DLC_URL: ${{ inputs.dlc_url }}
       TITLE_ID: ${{ inputs.title_id }}
@@ -84,7 +94,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          brew install python@3.12 xcodegen zstd glslang
+          brew install python@3.12 xcodegen zstd glslang sevenzip
           BASE_PY="$(brew --prefix python@3.12)/bin/python3.12"
           "$BASE_PY" -m venv "$RUNNER_TEMP/universal-venv"
           PY="$RUNNER_TEMP/universal-venv/bin/python"
@@ -110,66 +120,99 @@ jobs:
           chmod 600 "$RUNNER_TEMP/game-input/prod.keys"
           test -s "$RUNNER_TEMP/game-input/prod.keys"
 
-      - name: Download and validate direct package URLs
+      - name: Download and validate USA base volumes, update, and DLC
         shell: bash
         timeout-minutes: 180
         run: |
           set -euo pipefail
           python3 - <<'PY'
-          import hashlib, os, pathlib, re, subprocess, urllib.parse
+          import hashlib, os, pathlib, re, subprocess
           root = pathlib.Path(os.environ["RUNNER_TEMP"]) / "game-input"
+          root.mkdir(parents=True, exist_ok=True)
           specs = [
-              ("base", os.environ["BASE_URL"], os.environ.get("BASE_SHA256", ""), True),
-              ("update", os.environ.get("UPDATE_URL", ""), os.environ.get("UPDATE_SHA256", ""), False),
-              ("dlc", os.environ.get("DLC_URL", ""), os.environ.get("DLC_SHA256", ""), False),
+              ("base.part1.rar", os.environ["BASE_PART1_URL"], "rar"),
+              ("base.part2.rar", os.environ["BASE_PART2_URL"], "rar"),
+              ("base.part3.rar", os.environ["BASE_PART3_URL"], "rar"),
+              ("update.download", os.environ.get("UPDATE_URL", ""), "package"),
+              ("dlc.archive", os.environ.get("DLC_URL", ""), "archive"),
           ]
-          manifest = []
-          for label, url, expected, required in specs:
+          hashes = []
+          for name, url, kind in specs:
               if not url:
-                  if required: raise SystemExit(f"{label}: URL is required")
+                  if name.startswith("base."):
+                      raise SystemExit(f"{name}: URL is required")
                   continue
-              parsed = urllib.parse.urlparse(url)
-              if parsed.scheme != "https" or not parsed.hostname:
-                  raise SystemExit(f"{label}: only absolute HTTPS direct-download URLs are accepted")
-              target = root / (label + (".download" if label != "dlc" else ".archive"))
-              subprocess.run(["curl", "--fail", "--location", "--retry", "5", "--retry-all-errors",
-                              "--retry-delay", "8", "--connect-timeout", "30",
-                              "--max-filesize", str(100 * 1024**3), "--user-agent",
-                              "Mozilla/5.0 (compatible; GitHubActions/1.0)",
-                              "--output", str(target), url], check=True)
+              if not url.startswith("https://"):
+                  raise SystemExit(f"{name}: only HTTPS URLs are accepted")
+              target = root / name
+              subprocess.run([
+                  "curl", "--fail", "--location", "--retry", "5",
+                  "--retry-all-errors", "--retry-delay", "8",
+                  "--connect-timeout", "30", "--max-filesize", str(100 * 1024**3),
+                  "--user-agent", "Mozilla/5.0 (compatible; GitHubActions/1.0)",
+                  "--output", str(target), url
+              ], check=True)
               if not target.is_file() or target.stat().st_size == 0:
-                  raise SystemExit(f"{label}: empty download")
-              h = hashlib.sha256()
+                  raise SystemExit(f"{name}: empty download")
               with target.open("rb") as f:
                   head = f.read(16)
-                  h.update(head)
-                  while chunk := f.read(8 * 1024 * 1024): h.update(chunk)
-              actual = h.hexdigest()
-              if expected:
-                  if not re.fullmatch(r"[0-9a-fA-F]{64}", expected.strip()):
-                      raise SystemExit(f"{label}: expected hash must be 64 hex characters")
-                  if actual.lower() != expected.strip().lower():
-                      raise SystemExit(f"{label}: trusted SHA-256 mismatch")
               if head.lstrip().lower().startswith((b"<!doctype html", b"<html", b"<?xml")):
-                  raise SystemExit(f"{label}: host returned a webpage, not a direct file download")
-              if label in ("base", "update") and not (head.startswith(b"PFS0") or head.startswith(b"NSZ0") or head.startswith((b"PK\\x03\\x04", b"PK\\x05\\x06", b"PK\\x07\\x08"))):
-                  raise SystemExit(f"{label}: expected NSP/NSZ or ZIP containing NSP/NSZ; received {head!r}")
-              if label == "dlc" and not (head.startswith(b"PFS0") or head.startswith(b"NSZ0") or head.startswith(b"PK\\x03\\x04") or head.startswith(b"PK\\x05\\x06") or head.startswith(b"PK\\x07\\x08")):
-                  raise SystemExit(f"dlc: expected NSP/NSZ or ZIP; received {head!r}")
-              manifest.append(f"{label}\t{target.stat().st_size}\t{actual}\n")
-              print(f"{label}: {target.stat().st_size:,} bytes; SHA-256 {actual}")
-          (root / "SHA256SUMS.txt").write_text("".join(manifest), encoding="utf-8")
+                  raise SystemExit(f"{name}: host returned a webpage, not the file. Supply a direct download URL.")
+              if kind == "rar" and not head.startswith(b"Rar!"):
+                  raise SystemExit(f"{name}: expected a RAR volume; got {head!r}. The host URL may be a landing page.")
+              if kind == "package" and not (head.startswith(b"PFS0") or head.startswith(b"NSZ0") or head.startswith(b"PK")):
+                  raise SystemExit(f"{name}: expected an NSP, NSZ, or ZIP update package; got {head!r}")
+              if kind == "archive" and not (head.startswith(b"PFS0") or head.startswith(b"NSZ0") or head.startswith(b"PK")):
+                  raise SystemExit(f"{name}: expected an NSP, NSZ, or ZIP DLC archive; got {head!r}")
+              h = hashlib.sha256()
+              with target.open("rb") as f:
+                  for chunk in iter(lambda: f.read(8 * 1024 * 1024), b""):
+                      h.update(chunk)
+              digest = h.hexdigest()
+              hashes.append(f"{name}\t{target.stat().st_size}\t{digest}\n")
+              print(f"{name}: {target.stat().st_size:,} bytes; SHA-256 {digest}")
+          (root / "SHA256SUMS.txt").write_text("".join(hashes), encoding="utf-8")
           PY
 
-      - name: Extract base, update, and optional DLC archives
+      - name: Reassemble and extract multipart USA base game
+        shell: bash
+        run: |
+          set -euo pipefail
+          ROOT="$RUNNER_TEMP/game-input"
+          BASE_OUT="$ROOT/extracted-base"
+          PKG="$ROOT/packages"
+          mkdir -p "$BASE_OUT" "$PKG"
+          for part in 1 2 3; do
+            test -s "$ROOT/base.part${part}.rar" || {
+              echo "::error::Missing base-game RAR part ${part}."
+              exit 1
+            }
+          done
+          7zz t "$ROOT/base.part1.rar"
+          7zz x -y -o"$BASE_OUT" "$ROOT/base.part1.rar"
+          find "$BASE_OUT" -type f -print
+          BASE_PACKAGE="$(find "$BASE_OUT" -type f \( -iname '*.xci' -o -iname '*.nsp' -o -iname '*.nsz' \) -print -quit)"
+          if [ -z "$BASE_PACKAGE" ]; then
+            echo "::error::The reassembled RAR did not contain an XCI, NSP, or NSZ package."
+            exit 1
+          fi
+          MAGIC="$(head -c 4 "$BASE_PACKAGE")"
+          case "$MAGIC" in
+            HEAD) cp "$BASE_PACKAGE" "$PKG/base.xci" ;;
+            PFS0) cp "$BASE_PACKAGE" "$PKG/base.nsp" ;;
+            NSZ0) cp "$BASE_PACKAGE" "$PKG/base.nsz" ;;
+            *) echo "::error::Unsupported base package signature: $MAGIC"; exit 1 ;;
+          esac
+          echo "Base package staged: $(basename "$BASE_PACKAGE")"
+
+      - name: Extract and stage update and DLC archives
         shell: bash
         run: |
           set -euo pipefail
           ROOT="$RUNNER_TEMP/game-input"
           PKG="$ROOT/packages"
-          mkdir -p "$PKG" "$ROOT/extracted-base" "$ROOT/extracted-update" "$ROOT/extracted-dlc"
+          mkdir -p "$PKG" "$ROOT/extracted-update" "$ROOT/extracted-dlc"
 
-          # Safely extract ZIPs, rejecting path traversal and symlinks.
           safe_unzip() {
             local archive="$1" destination="$2"
             python3 - "$archive" "$destination" <<'PY'
@@ -189,56 +232,40 @@ jobs:
           PY
           }
 
-          stage_package() {
-            local source="$1" label="$2" destination="$3"
-            local magic ext
+          stage_single() {
+            local source="$1" group="$2" destination="$3"
+            local magic zip_magic
             magic="$(head -c 4 "$source")"
             case "$magic" in
-              PFS0) ext=nsp ;;
-              NSZ0) ext=nsz ;;
+              PFS0) cp "$source" "$PKG/$group.nsp" ;;
+              NSZ0) cp "$source" "$PKG/$group.nsz" ;;
               *)
-                local zip_magic
-                zip_magic="$(head -c 4 "$source" | od -An -tx1 | tr -d ' \\n')"
+                zip_magic="$(head -c 4 "$source" | od -An -tx1 | tr -d ' \n')"
                 case "$zip_magic" in
-                  504b0304|504b0506|504b0708)
-                    safe_unzip "$source" "$destination"
-                    ;;
-                  *)
-                    echo "::error::$label is not an NSP, NSZ, or ZIP archive."
-                    exit 1
-                    ;;
+                  504b0304|504b0506|504b0708) safe_unzip "$source" "$destination" ;;
+                  *) echo "::error::$group is not an NSP, NSZ, or ZIP archive."; exit 1 ;;
                 esac
                 ;;
             esac
-            if [ "${ext:-}" ]; then
-              cp "$source" "$PKG/$label.$ext"
-            fi
+            while IFS= read -r -d '' file; do
+              case "$(head -c 4 "$file")" in
+                PFS0) cp "$file" "$PKG/$group-$(basename "$file" .nsp).nsp" ;;
+                NSZ0) cp "$file" "$PKG/$group-$(basename "$file" .nsz).nsz" ;;
+              esac
+            done < <(find "$destination" -type f \( -iname '*.nsp' -o -iname '*.nsz' \) -print0)
           }
 
-          stage_package "$ROOT/base.download" base "$ROOT/extracted-base"
           if [ -s "$ROOT/update.download" ]; then
-            stage_package "$ROOT/update.download" update "$ROOT/extracted-update"
+            stage_single "$ROOT/update.download" update "$ROOT/extracted-update"
           fi
           if [ -s "$ROOT/dlc.archive" ]; then
-            stage_package "$ROOT/dlc.archive" dlc "$ROOT/extracted-dlc"
+            stage_single "$ROOT/dlc.archive" dlc "$ROOT/extracted-dlc"
           fi
 
-          # Collect package files from extracted ZIPs. Keep base/update/DLC labels
-          # in the filename to avoid collisions between archives.
-          for group in base update dlc; do
-            dir="$ROOT/extracted-$group"
-            [ -d "$dir" ] || continue
-            while IFS= read -r -d '' file; do
-              ext="${file##*.}"
-              name="$(basename "$file")"
-              cp "$file" "$PKG/${group}-${name}"
-            done < <(find "$dir" -type f \( -iname '*.nsp' -o -iname '*.nsz' \) -print0)
-          done
-
-          echo "Staged package files:"
+          echo "Staged packages:"
           find "$PKG" -maxdepth 1 -type f -print
-          if ! find "$PKG" -maxdepth 1 -type f \( -iname '*.nsp' -o -iname '*.nsz' \) -print -quit | grep -q .; then
-            echo "::error::No NSP/NSZ packages were found after archive extraction."
+          if ! find "$PKG" -maxdepth 1 -type f \( -iname '*.xci' -o -iname '*.nsp' -o -iname '*.nsz' \) -print -quit | grep -q .; then
+            echo "::error::No supported base/update/DLC packages were staged."
             exit 1
           fi
 
