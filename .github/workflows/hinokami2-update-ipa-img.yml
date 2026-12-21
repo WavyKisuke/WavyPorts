@@ -582,6 +582,7 @@ jobs:
           retention-days: 90
 
       - name: Prepare matching IMG artifact independently
+        id: prepare-img
         if: always() && steps.download-prepared-build.outcome == 'success'
         shell: bash
         run: |
@@ -624,7 +625,7 @@ jobs:
           du -sh "$IMG_DIR" "$IMG_DIR/RomFS.img" "$IMG_DIR/aoc"
 
       - name: Upload IMG independently
-        if: always() && steps.download-prepared-build.outcome == 'success'
+        if: always() && steps.prepare-img.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
           name: Hinokami2-v1114112-IMG
