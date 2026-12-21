@@ -197,12 +197,16 @@ jobs:
             exit 1
           fi
           MAGIC="$(head -c 4 "$BASE_PACKAGE")"
-          case "$MAGIC" in
-            HEAD) cp "$BASE_PACKAGE" "$PKG/base.xci" ;;
-            PFS0) cp "$BASE_PACKAGE" "$PKG/base.nsp" ;;
-            NSZ0) cp "$BASE_PACKAGE" "$PKG/base.nsz" ;;
-            *) echo "::error::Unsupported base package signature: $MAGIC"; exit 1 ;;
-          esac
+          XCI_MAGIC="$(dd if="$BASE_PACKAGE" bs=1 skip=256 count=4 2>/dev/null)"
+          if [ "$XCI_MAGIC" = "HEAD" ]; then
+            cp "$BASE_PACKAGE" "$PKG/base.xci"
+          else
+            case "$MAGIC" in
+              PFS0) cp "$BASE_PACKAGE" "$PKG/base.nsp" ;;
+              NSZ0) cp "$BASE_PACKAGE" "$PKG/base.nsz" ;;
+              *) echo "::error::Unsupported base package signature (first bytes: $MAGIC; XCI header: $XCI_MAGIC)"; exit 1 ;;
+            esac
+          fi
           echo "Base package staged: $(basename "$BASE_PACKAGE")"
 
       - name: Extract and stage update and DLC archives
