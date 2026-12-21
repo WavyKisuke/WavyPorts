@@ -194,7 +194,9 @@ jobs:
               z.extractall(out)
           PY
             elif [ "$MAGIC" = "PFS0" ] || [ "$MAGIC" = "NSZ0" ]; then
-              cp "$DLC" "$RUNNER_TEMP/game-input/dlc/dlc.nsp"
+              DLC_EXT=nsp
+              [ "$MAGIC" = "NSZ0" ] && DLC_EXT=nsz
+              cp "$DLC" "$RUNNER_TEMP/game-input/dlc/dlc.$DLC_EXT"
             else
               echo "::error::Unsupported DLC container."
               exit 1
