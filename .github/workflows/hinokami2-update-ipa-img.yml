@@ -184,7 +184,7 @@ jobs:
 
       - name: Download and validate DLC ZIP
         env:
-          HINOKAMI2_DLC_ZIP_URL: "https://ts.buzzheavier.com/d/yrgh5jcpukzs?v=4oM3yWWevn444_Q5LjrUcp-QLBh9LVeYe36jCuf2aPGAmUEwb5rkT506pzcwOTqLwLkjP-Xh3SFfV9sVUsBRY1C5AP2Bta8doCcnmZ25OFSFKZwbETVReSnUDT0ZSnWYPMRjU1IaLEz0Gdj_DBEfCuO306pV6fqq5HJVMpe6FAz3w5HzkKyL5gvwGAZ5GtHAgy1tpjFZLnt-6Z89loOpbcYb89ImVbiCmYVM4veq-Z3O0LeaL6h32Ns1XNoBJvdCMVjUtLDEu0exaBRca_4LzxfJhyI6ODXDgKV6ejHKfFQs3vFtzNzDqKCAgFYiI1tCkS68Mw"
+          HINOKAMI2_DLC_ZIP_URL: "https://ts.buzzheavier.com/d/yrgh5jcpukzs?v=e9qH40oA4oX7iYrJa9Ds89z6MVHJxkoWvW2M0km2NCfcfCH3P7wOTadRCaz5NVNqHjujAcw28j3nKIdVMTCuRE4m_uJJjX0aCILYyC1btewHd1PNmomLR6Yaox2Py8MLWl9fZ62jFBmUd_mtCG0C85itJ9H1TlH1ptqQaiDF6z71O3aQT1Ih03hZO79ks-66n7K4gaFX-IGQwFNY-CVE-ROxczyZGtcbONtKa9HS181-_PqrOrFXiCjVhmBBG7xtK5zeUG3o9syK9GAC1cfIufamZHUjGLuOv7B7Sy4Ow9ACQJzERvsrZQCdU1ys44cE_cdGPA"
         shell: bash
         run: |
           set -euo pipefail
