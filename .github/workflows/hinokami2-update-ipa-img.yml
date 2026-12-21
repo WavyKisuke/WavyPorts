@@ -316,13 +316,58 @@ jobs:
             hinokami2-shaders-v1-${{ runner.os }}-xcode27-
 
       - name: Reclaim macOS runner disk space
+        shell: bash
         run: |
           set -euo pipefail
+          echo "=== Disk space before cleanup ==="
           df -h /
-          sudo rm -rf "$HOME/Library/Developer/Xcode/DerivedData" "$HOME/Library/Developer/Xcode/Archives" "$HOME/Library/Developer/Xcode/iOS DeviceSupport" "$HOME/Library/Developer/Xcode/DocumentationCache" "$HOME/Library/Developer/CoreSimulator/Devices" "$HOME/Library/Developer/CoreSimulator/Caches" "$HOME/Library/Caches/org.swift.swiftpm" "$HOME/Library/Caches/Homebrew" "/Library/Developer/CoreSimulator/Profiles/Runtimes" "/Library/Developer/CoreSimulator/Caches"
+          ACTIVE_DEVELOPER="$(cd "$(xcode-select -p)" && pwd -P)"
+          echo "Preserving active Xcode developer directory: $ACTIVE_DEVELOPER"
+
+          # Remove other preinstalled Xcode app bundles, but never the selected toolchain.
+          # This is the largest safe reclaim on hosted macOS images.
+          shopt -s nullglob
+          for APP in /Applications/Xcode*.app; do
+            [ -d "$APP/Contents/Developer" ] || continue
+            APP_DEVELOPER="$(cd "$APP/Contents/Developer" && pwd -P)"
+            if [ "$APP_DEVELOPER" != "$ACTIVE_DEVELOPER" ]; then
+              echo "Removing unused Xcode bundle: $APP"
+              sudo rm -rf "$APP"
+            else
+              echo "Keeping active Xcode bundle: $APP"
+            fi
+          done
+          shopt -u nullglob
+
+          # Remove simulator payloads and build/package caches not used by this headless IPA build.
+          sudo rm -rf \
+            "$HOME/Library/Developer/Xcode/DerivedData" \
+            "$HOME/Library/Developer/Xcode/Archives" \
+            "$HOME/Library/Developer/Xcode/iOS DeviceSupport" \
+            "$HOME/Library/Developer/Xcode/DocumentationCache" \
+            "$HOME/Library/Developer/CoreSimulator/Devices" \
+            "$HOME/Library/Developer/CoreSimulator/Caches" \
+            "$HOME/Library/Developer/CoreSimulator/Volumes" \
+            "$HOME/Library/Caches/org.swift.swiftpm" \
+            "$HOME/Library/Caches/Homebrew" \
+            "$HOME/Library/Caches/pip" \
+            "/Library/Developer/CoreSimulator/Profiles/Runtimes" \
+            "/Library/Developer/CoreSimulator/Caches" \
+            "/Library/Developer/CoreSimulator/Volumes" \
+            "/usr/local/share/chromium" \
+            "/usr/local/lib/android" \
+            "/Users/runner/.gradle/caches" \
+            "/Users/runner/.npm/_cacache" || true
           xcrun simctl delete unavailable 2>/dev/null || true
           brew cleanup -s 2>/dev/null || true
+          echo "=== Disk space after cleanup ==="
           df -h /
+          FREE_BYTES="$(df -Pk "$RUNNER_TEMP" | awk 'NR==2 {print $4 * 1024}')"
+          FREE_GIB="$(awk -v b="$FREE_BYTES" 'BEGIN {printf "%.1f", b/1024/1024/1024}')"
+          echo "Free space before download: $FREE_GIB GiB"
+          if [ "$FREE_BYTES" -lt $((45 * 1024 * 1024 * 1024)) ]; then
+            echo "::warning::Less than 45 GiB free after cleanup; continuing with diagnostics."
+          fi
 
       - name: Verify Xcode and Metal toolchain
         run: |
