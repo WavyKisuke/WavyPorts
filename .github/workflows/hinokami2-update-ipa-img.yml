@@ -571,7 +571,22 @@ jobs:
           aoc_images = sorted(aoc_dir.glob("*.img")) if aoc_dir.is_dir() else []
           if len(aoc_images) != 5:
               raise SystemExit(f"Expected the five DLC AOC images from the prepared Ports build; found {len(aoc_images)}.")
-          print(f"Verified all {len(aoc_images)} DLC AOC images in the transferred build.", flush=True)
+          import hashlib
+          seen_hashes = {}
+          for image in aoc_images:
+              size = image.stat().st_size
+              h = hashlib.sha256()
+              with image.open("rb") as stream:
+                  for chunk in iter(lambda: stream.read(8 * 1024 * 1024), b""):
+                      h.update(chunk)
+              digest = h.hexdigest()
+              print(f"AOC {image.name}: {size:,} bytes sha256={digest}", flush=True)
+              if size <= 399:
+                  raise SystemExit(f"Prepared AOC {image.name} is only {size} bytes: empty/placeholder image.")
+              if digest in seen_hashes:
+                  raise SystemExit(f"Prepared AOC {image.name} duplicates {seen_hashes[digest]} byte-for-byte.")
+              seen_hashes[digest] = image.name
+          print(f"Verified all {len(aoc_images)} distinct, non-empty DLC AOC images in the transferred build.", flush=True)
           print(f"Validated prepared build: {build}", flush=True)
           print(f"Build size: {sum(p.stat().st_size for p in build.rglob('*') if p.is_file())/gib:.2f} GiB", flush=True)
           print(f"Free disk after extraction: {shutil.disk_usage(destination).free/gib:.2f} GiB", flush=True)
