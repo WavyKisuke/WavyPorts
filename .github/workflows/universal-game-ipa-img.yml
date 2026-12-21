@@ -18,7 +18,7 @@ on:
         description: "USA base RAR volume 1 direct URL"
         type: string
         required: true
-        default: 'https://megaup.net/ed9a34b8c98f3919a46fc8fe8144c6e4?pt=OG5uOVJrcDhwZ3ZNRjZDQ3h6N2ZNMUZxUmpsd1duaExaa2hpU0VJeFNYVXJTWGszYVZFOVBRPT0%3D'
+        default: 'https://e2.megaupdownup.org/ed9a34b8c98f3919a46fc8fe8144c6e4/Guilty_Gear_-Strive-_Nintendo_Switch_Edition_[0100AB401F136000][v0][US](Dumped).xci.part1.rar?download_token=da61a13726c48d76c23378df1fa4d790d150ca2a7ba72205cda272acb6d9375b'
       base_part2_url:
         description: "USA base RAR volume 2 direct URL"
         type: string
