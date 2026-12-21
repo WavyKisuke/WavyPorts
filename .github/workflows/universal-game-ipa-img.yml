@@ -152,8 +152,8 @@ jobs:
                       raise SystemExit(f"{label}: trusted SHA-256 mismatch")
               if head.lstrip().lower().startswith((b"<!doctype html", b"<html", b"<?xml")):
                   raise SystemExit(f"{label}: host returned a webpage, not a direct file download")
-              if label in ("base", "update") and not (head.startswith(b"PFS0") or head.startswith(b"NSZ0")):
-                  raise SystemExit(f"{label}: expected raw NSP (PFS0) or NSZ (NSZ0); received {head!r}")
+              if label in ("base", "update") and not (head.startswith(b"PFS0") or head.startswith(b"NSZ0") or head.startswith((b"PK\\x03\\x04", b"PK\\x05\\x06", b"PK\\x07\\x08"))):
+                  raise SystemExit(f"{label}: expected NSP/NSZ or ZIP containing NSP/NSZ; received {head!r}")
               if label == "dlc" and not (head.startswith(b"PFS0") or head.startswith(b"NSZ0") or head.startswith(b"PK\\x03\\x04") or head.startswith(b"PK\\x05\\x06") or head.startswith(b"PK\\x07\\x08")):
                   raise SystemExit(f"dlc: expected NSP/NSZ or ZIP; received {head!r}")
               manifest.append(f"{label}\t{target.stat().st_size}\t{actual}\n")
