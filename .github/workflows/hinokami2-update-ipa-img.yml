@@ -401,7 +401,7 @@ jobs:
               exit 1
             fi
             RELEASES="$RUNNER_TEMP/ports-releases.json"
-            gh api --paginate "repos/WavyKisuke/Ports/releases?per_page=100" > "$RELEASES"
+            gh api "repos/WavyKisuke/Ports/releases?per_page=100" > "$RELEASES"
             TAG="$(python3 - "$RELEASES" <<'PY'
           import json, sys
           releases = json.load(open(sys.argv[1]))
