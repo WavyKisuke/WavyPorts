@@ -4,15 +4,15 @@ on:
   workflow_dispatch:
     inputs:
       base_url:
-        description: "Direct HTTPS download URL for the base NSP/NSZ"
+        description: "HTTPS download URL for base NSP/NSZ or ZIP containing NSP/NSZ"
         required: true
         type: string
       update_url:
-        description: "Optional direct HTTPS download URL for the update NSP/NSZ"
+        description: "Optional HTTPS download URL for update NSP/NSZ or ZIP containing NSP/NSZ"
         required: false
         type: string
       dlc_url:
-        description: "Optional direct HTTPS download URL for a DLC ZIP or NSP/NSZ"
+        description: "Optional HTTPS download URL for DLC ZIP or NSP/NSZ"
         required: false
         type: string
       title_id:
@@ -161,50 +161,86 @@ jobs:
           (root / "SHA256SUMS.txt").write_text("".join(manifest), encoding="utf-8")
           PY
 
-      - name: Prepare NSP input folder and unpack optional DLC archive
+      - name: Extract base, update, and optional DLC archives
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/game-input/packages" "$RUNNER_TEMP/game-input/dlc"
-          BASE_MAGIC="$(head -c 4 "$RUNNER_TEMP/game-input/base.download" | od -An -tx1 | tr -d ' \n')"
-          BASE_EXT=nsp
-          [ "$BASE_MAGIC" = "4e535a30" ] && BASE_EXT=nsz
-          cp "$RUNNER_TEMP/game-input/base.download" "$RUNNER_TEMP/game-input/packages/base.$BASE_EXT"
-          if [ -s "$RUNNER_TEMP/game-input/update.download" ]; then
-            UPDATE_MAGIC="$(head -c 4 "$RUNNER_TEMP/game-input/update.download" | od -An -tx1 | tr -d ' \n')"
-            UPDATE_EXT=nsp
-            [ "$UPDATE_MAGIC" = "4e535a30" ] && UPDATE_EXT=nsz
-            cp "$RUNNER_TEMP/game-input/update.download" "$RUNNER_TEMP/game-input/packages/update.$UPDATE_EXT"
-          fi
-          if [ -s "$RUNNER_TEMP/game-input/dlc.archive" ]; then
-            DLC="$RUNNER_TEMP/game-input/dlc.archive"
-            MAGIC="$(head -c 4 "$DLC")"
-            DLC_MAGIC="$(head -c 4 "$DLC" | od -An -tx1 | tr -d ' \n')"
-            if [ "$DLC_MAGIC" = "504b0304" ] || [ "$DLC_MAGIC" = "504b0506" ] || [ "$DLC_MAGIC" = "504b0708" ]; then
-              unzip -tq "$DLC"
-              python3 - "$DLC" "$RUNNER_TEMP/game-input/dlc" <<'PY'
-          import pathlib, sys, zipfile
+          ROOT="$RUNNER_TEMP/game-input"
+          PKG="$ROOT/packages"
+          mkdir -p "$PKG" "$ROOT/extracted-base" "$ROOT/extracted-update" "$ROOT/extracted-dlc"
+
+          # Safely extract ZIPs, rejecting path traversal and symlinks.
+          safe_unzip() {
+            local archive="$1" destination="$2"
+            python3 - "$archive" "$destination" <<'PY'
+          import pathlib, stat, sys, zipfile
           archive, out = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
+          out.mkdir(parents=True, exist_ok=True)
+          base = out.resolve()
           with zipfile.ZipFile(archive) as z:
-              base = out.resolve()
               for item in z.infolist():
                   dest = (out / item.filename).resolve()
+                  mode = item.external_attr >> 16
                   if not dest.is_relative_to(base):
                       raise SystemExit(f"Unsafe ZIP path: {item.filename}")
+                  if stat.S_ISLNK(mode):
+                      raise SystemExit(f"ZIP symlink is not allowed: {item.filename}")
               z.extractall(out)
           PY
-            elif [ "$MAGIC" = "PFS0" ] || [ "$MAGIC" = "NSZ0" ]; then
-              DLC_EXT=nsp
-              [ "$MAGIC" = "NSZ0" ] && DLC_EXT=nsz
-              cp "$DLC" "$RUNNER_TEMP/game-input/dlc/dlc.$DLC_EXT"
-            else
-              echo "::error::Unsupported DLC container."
-              exit 1
+          }
+
+          stage_package() {
+            local source="$1" label="$2" destination="$3"
+            local magic ext
+            magic="$(head -c 4 "$source")"
+            case "$magic" in
+              PFS0) ext=nsp ;;
+              NSZ0) ext=nsz ;;
+              *)
+                local zip_magic
+                zip_magic="$(head -c 4 "$source" | od -An -tx1 | tr -d ' \\n')"
+                case "$zip_magic" in
+                  504b0304|504b0506|504b0708)
+                    safe_unzip "$source" "$destination"
+                    ;;
+                  *)
+                    echo "::error::$label is not an NSP, NSZ, or ZIP archive."
+                    exit 1
+                    ;;
+                esac
+                ;;
+            esac
+            if [ "${ext:-}" ]; then
+              cp "$source" "$PKG/$label.$ext"
             fi
-            find "$RUNNER_TEMP/game-input/dlc" -type f \( -iname '*.nsp' -o -iname '*.nsz' \) -exec cp {} "$RUNNER_TEMP/game-input/packages/" \;
+          }
+
+          stage_package "$ROOT/base.download" base "$ROOT/extracted-base"
+          if [ -s "$ROOT/update.download" ]; then
+            stage_package "$ROOT/update.download" update "$ROOT/extracted-update"
           fi
-          find "$RUNNER_TEMP/game-input/packages" -maxdepth 1 -type f -print
-          test -n "$(find "$RUNNER_TEMP/game-input/packages" -maxdepth 1 -type f \( -iname '*.nsp' -o -iname '*.nsz' \) -print -quit)"
+          if [ -s "$ROOT/dlc.archive" ]; then
+            stage_package "$ROOT/dlc.archive" dlc "$ROOT/extracted-dlc"
+          fi
+
+          # Collect package files from extracted ZIPs. Keep base/update/DLC labels
+          # in the filename to avoid collisions between archives.
+          for group in base update dlc; do
+            dir="$ROOT/extracted-$group"
+            [ -d "$dir" ] || continue
+            while IFS= read -r -d '' file; do
+              ext="${file##*.}"
+              name="$(basename "$file")"
+              cp "$file" "$PKG/${group}-${name}"
+            done < <(find "$dir" -type f \( -iname '*.nsp' -o -iname '*.nsz' \) -print0)
+          done
+
+          echo "Staged package files:"
+          find "$PKG" -maxdepth 1 -type f -print
+          if ! find "$PKG" -maxdepth 1 -type f \( -iname '*.nsp' -o -iname '*.nsz' \) -print -quit | grep -q .; then
+            echo "::error::No NSP/NSZ packages were found after archive extraction."
+            exit 1
+          fi
 
       - name: Build iOS IPA with RomFS kept separate
         shell: bash
