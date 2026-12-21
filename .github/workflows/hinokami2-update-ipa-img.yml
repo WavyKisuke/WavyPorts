@@ -11,6 +11,14 @@ on:
         options:
           - reuse
           - prepare
+      output_mode:
+        description: "Build the IPA and IMG, or produce only the IMG artifact"
+        type: choice
+        required: true
+        default: ipa-and-img
+        options:
+          - ipa-and-img
+          - img-only
 
 permissions:
   contents: read
@@ -299,6 +307,7 @@ jobs:
 
       - name: Restore shader cache
         id: shader-cache
+        if: ${{ inputs.output_mode != 'img-only' }}
         uses: actions/cache/restore@v4
         with:
           path: |
@@ -363,6 +372,7 @@ jobs:
           fi
 
       - name: Verify Xcode and Metal toolchain
+        if: ${{ inputs.output_mode != 'img-only' }}
         run: |
           set -euo pipefail
           sw_vers
@@ -371,6 +381,7 @@ jobs:
           xcodebuild -downloadComponent MetalToolchain
 
       - name: Install build dependencies
+        if: ${{ inputs.output_mode != 'img-only' }}
         run: |
           set -euo pipefail
           brew install python@3.12 xcodegen zstd glslang
@@ -562,6 +573,7 @@ jobs:
           fi
 
       - name: Build unsigned iOS IPA from updated extracted game
+        if: ${{ inputs.output_mode != 'img-only' }}
         env:
           PYTHONUNBUFFERED: "1"
         run: |
@@ -571,7 +583,7 @@ jobs:
 
       - name: Check remaining disk space for shader-cache save
         id: cache-space
-        if: always()
+        if: ${{ always() && inputs.output_mode != 'img-only' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -587,7 +599,7 @@ jobs:
           fi
 
       - name: Save shader cache
-        if: always() && steps.shader-cache.outputs.cache-hit != 'true' && steps.cache-space.outputs.save_cache == 'true'
+        if: ${{ always() && inputs.output_mode != 'img-only' && steps.shader-cache.outputs.cache-hit != 'true' && steps.cache-space.outputs.save_cache == 'true' }}
         uses: actions/cache/save@v4
         with:
           path: |
@@ -596,7 +608,7 @@ jobs:
           key: hinokami2-shaders-v1-${{ runner.os }}-xcode27-${{ hashFiles('dm/gfx/tools/dmsh_chain.lock') }}
 
       - name: Verify IPA if present
-        if: always()
+        if: ${{ always() && inputs.output_mode != 'img-only' }}
         shell: bash
         run: |
           set -uo pipefail
@@ -606,7 +618,7 @@ jobs:
           shasum -a 256 "$IPA"
 
       - name: Upload IPA independently
-        if: always()
+        if: ${{ always() && inputs.output_mode != 'img-only' }}
         uses: actions/upload-artifact@v4
         with:
           name: Hinokami2-v1114112-IPA
