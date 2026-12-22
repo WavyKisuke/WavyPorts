@@ -70,20 +70,17 @@ jobs:
           Write-Host ("Free bytes before downloads: {0:N0}" -f $free)
           if ($free -lt 35GB) { throw "At least 35 GiB free space is required for the prepared game, extraction and IPA build." }
 
-      - name: Validate required secrets
+      - name: Validate access and Apple toolchain package
         shell: pwsh
         env:
-          TOOLCHAIN_URL: ${{ secrets.WINDOWS_TOOLCHAIN_URL || vars.WINDOWS_TOOLCHAIN_URL }}
-          TOOLCHAIN_SHA256: ${{ secrets.WINDOWS_TOOLCHAIN_SHA256 || vars.WINDOWS_TOOLCHAIN_SHA256 }}
+          APPLE_TOOLS_URL: ${{ secrets.WINDOWS_TOOLCHAIN_URL || vars.WINDOWS_TOOLCHAIN_URL }}
+          APPLE_TOOLS_SHA256: ${{ secrets.WINDOWS_TOOLCHAIN_SHA256 || vars.WINDOWS_TOOLCHAIN_SHA256 }}
         run: |
           if ([string]::IsNullOrWhiteSpace($env:GH_TOKEN)) {
             throw "Missing HINOKAMI_STORAGE_TOKEN. It must have read access to WavyKisuke/Ports."
           }
-          if ([string]::IsNullOrWhiteSpace($env:TOOLCHAIN_URL)) {
-            throw "Missing WINDOWS_TOOLCHAIN_URL. Add a private HTTPS ZIP containing the licensed Metal Developer Tools for Windows, iPhoneOS.sdk, spirv-cross.exe and zstd.exe."
-          }
-          if ([string]::IsNullOrWhiteSpace($env:TOOLCHAIN_SHA256)) {
-            throw "Missing WINDOWS_TOOLCHAIN_SHA256. Set the SHA-256 of the toolchain ZIP."
+          if ([string]::IsNullOrWhiteSpace($env:APPLE_TOOLS_URL) -or [string]::IsNullOrWhiteSpace($env:APPLE_TOOLS_SHA256)) {
+            throw "The workflow installs public dependencies automatically. The remaining required package is an Apple-sourced ZIP containing Metal Developer Tools for Windows and an extracted iPhoneOS*.sdk. Set WINDOWS_TOOLCHAIN_URL and WINDOWS_TOOLCHAIN_SHA256 to that Apple-components-only ZIP."
           }
 
       - name: Install Python, .NET 10 and LLVM
@@ -105,38 +102,63 @@ jobs:
           if (-not (Test-Path (Join-Path $llvm "ld64.lld.exe"))) { throw "LLVM ld64.lld.exe was not installed." }
           "$llvm" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
 
+      - name: Install Vulkan SDK (SPIRV-Cross)
+        shell: pwsh
+        run: |
+          choco install vulkan-sdk -y --no-progress
+          $spirv = Get-ChildItem -Path "$env:ProgramFiles\LunarG" -Filter "spirv-cross.exe" -File -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $spirv) {
+            $spirv = Get-ChildItem -Path "$env:ProgramFiles" -Filter "spirv-cross.exe" -File -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+          }
+          if (-not $spirv) { throw "Vulkan SDK installed but spirv-cross.exe was not found." }
+          "NXW_SPIRV_CROSS_DIR=$($spirv.DirectoryName)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          Write-Host "SPIRV-Cross found at $($spirv.FullName)"
+
+      - name: Install Zstandard CLI
+        shell: pwsh
+        run: |
+          $release = Invoke-RestMethod -Uri "https://api.github.com/repos/facebook/zstd/releases/latest" -Headers @{ "User-Agent" = "nxnative-windows-builder" }
+          $asset = $release.assets | Where-Object { $_.name -match "win64.*\.zip$|win-x64.*\.zip$" } | Select-Object -First 1
+          if (-not $asset) { throw "Could not find an official Windows x64 Zstandard release archive." }
+          $zip = Join-Path $env:RUNNER_TEMP $asset.name
+          Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $zip
+          $dest = Join-Path $env:RUNNER_TEMP "zstd-cli"
+          Expand-Archive -LiteralPath $zip -DestinationPath $dest -Force
+          $zstd = Get-ChildItem -LiteralPath $dest -Filter "zstd.exe" -File -Recurse | Select-Object -First 1
+          if (-not $zstd) { throw "Official Zstandard archive did not contain zstd.exe." }
+          "NXW_ZSTD_DIR=$($zstd.DirectoryName)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          Write-Host "Zstandard found at $($zstd.FullName)"
+
       - name: Install Python dependencies
         shell: pwsh
         run: |
           python -m pip install --disable-pip-version-check --no-cache-dir --upgrade pip
           python -m pip install --disable-pip-version-check --no-cache-dir lz4 "capstone>=5,<6" fonttools pillow "backports.zstd; python_version < '3.14'"
 
-      - name: Download and verify Windows Apple toolchain bundle
+      - name: Download and verify Apple-only toolchain package
         shell: pwsh
         env:
-          TOOLCHAIN_URL: ${{ secrets.WINDOWS_TOOLCHAIN_URL || vars.WINDOWS_TOOLCHAIN_URL }}
-          TOOLCHAIN_SHA256: ${{ secrets.WINDOWS_TOOLCHAIN_SHA256 || vars.WINDOWS_TOOLCHAIN_SHA256 }}
+          APPLE_TOOLS_URL: ${{ secrets.WINDOWS_TOOLCHAIN_URL || vars.WINDOWS_TOOLCHAIN_URL }}
+          APPLE_TOOLS_SHA256: ${{ secrets.WINDOWS_TOOLCHAIN_SHA256 || vars.WINDOWS_TOOLCHAIN_SHA256 }}
         run: |
           $zip = Join-Path $env:RUNNER_TEMP "nxnative-windows-toolchain.zip"
-          Invoke-WebRequest -Uri $env:TOOLCHAIN_URL -OutFile $zip
+          Invoke-WebRequest -Uri $env:APPLE_TOOLS_URL -OutFile $zip
           $actual = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
-          $expected = $env:TOOLCHAIN_SHA256.Trim().ToLowerInvariant()
+          $expected = $env:APPLE_TOOLS_SHA256.Trim().ToLowerInvariant()
           if ($actual -ne $expected) { throw "Toolchain ZIP SHA-256 mismatch: expected $expected, got $actual" }
           $root = Join-Path $env:RUNNER_TEMP "nxnative-toolchain"
           Expand-Archive -LiteralPath $zip -DestinationPath $root -Force
           $metal = Get-ChildItem -LiteralPath $root -Directory -Recurse | Where-Object { $_.Name -eq "Metal Developer Tools" } | Select-Object -First 1
           if (-not $metal) { $metal = Get-ChildItem -LiteralPath $root -Directory | Where-Object { Test-Path (Join-Path $_.FullName "ios") -or (Test-Path (Join-Path $_.FullName "bin\metal.exe")) } | Select-Object -First 1 }
           $sdk = Get-ChildItem -LiteralPath $root -Directory -Recurse | Where-Object { $_.Name -like "iPhoneOS*.sdk" -and (Test-Path (Join-Path $_.FullName "SDKSettings.plist") -or Test-Path (Join-Path $_.FullName "SDKSettings.json")) } | Select-Object -First 1
-          $spirv = Get-ChildItem -LiteralPath $root -Filter "spirv-cross.exe" -File -Recurse | Select-Object -First 1
-          $zstd = Get-ChildItem -LiteralPath $root -Filter "zstd.exe" -File -Recurse | Select-Object -First 1
-          if (-not $metal -or -not $sdk -or -not $spirv -or -not $zstd) { throw "Toolchain ZIP must contain Metal Developer Tools, iPhoneOS*.sdk, spirv-cross.exe and zstd.exe." }
+          if (-not $metal -or -not $sdk) { throw "Apple package must contain Metal Developer Tools for Windows and an extracted iPhoneOS*.sdk. LLVM, SPIRV-Cross and Zstandard are installed by the workflow." }
           $llvm = Join-Path $env:ProgramFiles "LLVM"
           $tc = @{
             llvm = $llvm
             metal_tools = $metal.FullName
             ios_sdk = $sdk.FullName
-            spirv_cross_dir = $spirv.DirectoryName
-            zstd_dir = $zstd.DirectoryName
+            spirv_cross_dir = $env:NXW_SPIRV_CROSS_DIR
+            zstd_dir = $env:NXW_ZSTD_DIR
             std_font = "$env:WINDIR\Fonts\arial.ttf"
             ios_deployment = "26.0"
             metal_ios_target = "18.0"
@@ -146,8 +168,8 @@ jobs:
           "NXW_LLVM=$llvm" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           "NXW_METAL_TOOLS=$($metal.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           "NXW_IOS_SDK=$($sdk.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-          "SPIRV_CROSS=$($spirv.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-          "ZSTD=$($zstd.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "SPIRV_CROSS=$((Get-ChildItem -Path $env:NXW_SPIRV_CROSS_DIR -Filter 'spirv-cross.exe' -File | Select-Object -First 1).FullName)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "ZSTD=$((Get-ChildItem -Path $env:NXW_ZSTD_DIR -Filter 'zstd.exe' -File | Select-Object -First 1).FullName)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           Write-Host "Toolchain bundle validated."
 
       - name: Validate Windows build toolchain
