@@ -276,7 +276,33 @@ jobs:
                   if not 0<index<=2000 or index in seen: raise SystemExit(f"Invalid/duplicate DLC index for {tid}.")
                   seen.add(index); image=out/f"{index}.img"
                   p=subprocess.run([nx,keys,"--aoc",str(pkg),str(image),tid,"--romfs-image"])
-                  if p.returncode or not image.is_file() or image.stat().st_size<=399: raise SystemExit(f"DLC extraction failed/empty: {pkg.name} {tid}")
+                  if p.returncode or not image.is_file():
+                      raise SystemExit(f"DLC extraction failed: {pkg.name} {tid}")
+                  # A valid DMROMFS image can be very small (metadata-only DLC).
+                  # Validate its header/index instead of imposing an arbitrary 400-byte minimum.
+                  try:
+                      with image.open("rb") as f:
+                          header=f.read(32)
+                          if len(header)!=32: raise ValueError("truncated header")
+                          magic,index_off,index_size,count=__import__("struct").unpack("<8sQQQ",header)
+                          size=image.stat().st_size
+                          if magic!=b"DMROMFS1": raise ValueError(f"bad magic {magic!r}")
+                          if count<1 or index_size<count*24: raise ValueError("invalid entry/index count")
+                          if index_off<32 or index_off+index_size!=size: raise ValueError("index is outside the image")
+                          f.seek(index_off)
+                          index=f.read(index_size)
+                          if len(index)!=index_size: raise ValueError("truncated index")
+                          names=index[count*24:]
+                          for n in range(count):
+                              a,b,name_off,name_len,kind,flags=__import__("struct").unpack_from("<QQIHBB",index,n*24)
+                              if name_off+name_len>len(names): raise ValueError(f"entry {n}: name outside pool")
+                              if kind not in (0,1) or flags not in (0,1): raise ValueError(f"entry {n}: invalid type/flags")
+                              if kind==0 and (a>count or b>count-a): raise ValueError(f"entry {n}: invalid directory range")
+                              if kind==1 and (a>index_off or b>index_off-a): raise ValueError(f"entry {n}: file data outside image")
+                          if __import__("struct").unpack_from("<QQIHBB",index,0)[4]!=0:
+                              raise ValueError("root entry is not a directory")
+                  except (OSError,ValueError,__import__("struct").error) as e:
+                      raise SystemExit(f"DLC extraction produced an invalid RomFS image: {pkg.name} {tid}: {e}")
           hashes={}
           for p in sorted(out.glob("*.img")):
               h=hashlib.sha256()
