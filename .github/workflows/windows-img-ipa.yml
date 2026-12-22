@@ -77,6 +77,8 @@ jobs:
           $files = @(
             "dm/gfx/tools/uepak.py",
             "dm/gfx/tools/shader_split.py",
+            "dm/gfx/tools/idcl.py",
+            "dm/gfx/tools/kpka.py",
             "dm/gfx/tools/shader_binary.py",
             "dm/gfx/tools/visual_concepts.py",
             "dm/gfx/tools/halley_pack.py",
@@ -102,6 +104,8 @@ jobs:
           $compile = @(
             "dm/gfx/tools/uepak.py",
             "dm/gfx/tools/shader_split.py",
+            "dm/gfx/tools/idcl.py",
+            "dm/gfx/tools/kpka.py",
             "dm/gfx/tools/shader_binary.py",
             "dm/gfx/tools/visual_concepts.py",
             "dm/gfx/tools/halley_pack.py",
