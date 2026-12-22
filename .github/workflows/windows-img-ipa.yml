@@ -224,7 +224,7 @@ jobs:
         run: |
           python -m pip install --disable-pip-version-check --no-cache-dir --upgrade pip
           python -m pip install --disable-pip-version-check --no-cache-dir lz4 "capstone>=5,<6" fonttools pillow pycryptodome "backports.zstd; python_version < '3.14'"
-          python -c "from Crypto.Cipher import AES; from aes import decrypt; key=bytes(range(16)); plain=bytes(range(16)); iv=bytes(range(16,32)); assert decrypt(key, AES.new(key, AES.MODE_ECB).encrypt(plain)) == plain; assert decrypt(key, AES.new(key, AES.MODE_CBC, iv).encrypt(plain), iv) == plain; print('Windows AES ECB/CBC self-test passed.')"
+          python -c "import sys; sys.path.insert(0, 'nxnative-windows/dm/tools'); from Crypto.Cipher import AES; from aes import decrypt; key=bytes(range(16)); plain=bytes(range(16)); iv=bytes(range(16,32)); assert decrypt(key, AES.new(key, AES.MODE_ECB).encrypt(plain)) == plain; assert decrypt(key, AES.new(key, AES.MODE_CBC, iv).encrypt(plain), iv) == plain; print('Windows AES ECB/CBC self-test passed.')"
           if ($LASTEXITCODE -ne 0) { throw "Windows AES dependency or ECB/CBC self-test failed." }
 
       - name: Download, verify and install Apple toolchain from Ports/Tools
