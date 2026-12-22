@@ -48,6 +48,26 @@ jobs:
           path: nxnative-windows
           persist-credentials: false
 
+      - name: Patch Clang CPU target for Windows LLVM
+        working-directory: nxnative-windows
+        shell: pwsh
+        run: |
+          $source = Join-Path $PWD "win\\build_app.py"
+          if (-not (Test-Path -LiteralPath $source)) { throw "Windows app compiler source is missing: $source" }
+          $content = Get-Content -LiteralPath $source -Raw
+          $unsupported = "'-mcpu=apple-a18', "
+          if ($content.Contains($unsupported)) {
+            $content = $content.Replace($unsupported, "'-mcpu=generic', ")
+            Set-Content -LiteralPath $source -Value $content -Encoding utf8 -NoNewline
+          }
+          if ((Get-Content -LiteralPath $source -Raw).Contains("-mcpu=apple-a18")) {
+            throw "Unsupported apple-a18 CPU flag remains in win/build_app.py."
+          }
+          if (-not (Select-String -LiteralPath $source -Pattern "'-mcpu=generic'" -Quiet)) {
+            throw "Generic ARM64 CPU target was not installed in win/build_app.py."
+          }
+          Write-Host "Windows LLVM will compile the iOS arm64 target without the unsupported Apple A18 CPU tuning flag."
+
       - name: Free runner disk space and preflight
         shell: pwsh
         run: |
