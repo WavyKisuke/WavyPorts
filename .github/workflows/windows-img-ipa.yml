@@ -106,7 +106,7 @@ jobs:
         shell: pwsh
         run: |
           choco install vulkan-sdk -y --no-progress
-          $spirv = Get-ChildItem -Path "$env:ProgramFiles\LunarG" -Filter "spirv-cross.exe" -File -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+          $spirv = Get-ChildItem -Path "C:\VulkanSDK" -Filter "spirv-cross.exe" -File -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
           if (-not $spirv) {
             $spirv = Get-ChildItem -Path "$env:ProgramFiles" -Filter "spirv-cross.exe" -File -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
           }
