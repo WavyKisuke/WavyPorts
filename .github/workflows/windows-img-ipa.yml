@@ -52,7 +52,7 @@ jobs:
         working-directory: nxnative-windows
         shell: pwsh
         run: |
-          $source = Join-Path $PWD "win\\build_app.py"
+          $source = Join-Path $PWD "win\build_app.py"
           if (-not (Test-Path -LiteralPath $source)) { throw "Windows app compiler source is missing: $source" }
           $content = Get-Content -LiteralPath $source -Raw
           $unsupported = "'-mcpu=apple-a18', "
