@@ -278,6 +278,30 @@ jobs:
           "GAME_BUILD=$gameBuild" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           Write-Host "Extracted game build validated and ready for direct IPA compilation: $gameBuild"
 
+      - name: Enable pre-extracted game build mode (no NSP or prod.keys)
+        working-directory: nxnative-windows
+        shell: pwsh
+        run: |
+          $helper = [Convert]::FromBase64String("ZnJvbSBwYXRobGliIGltcG9ydCBQYXRoCmltcG9ydCBvcywgcmUsIHN5cwoKZGVmIGluc3RhbGwodXApOgogICAgcm9vdCA9IFBhdGgob3MuZW52aXJvblsiTlhXX1BSRUVYVFJBQ1RFRF9ESVIiXSkucmVzb2x2ZSgpCiAgICB0aXRsZSA9IGludChvcy5lbnZpcm9uWyJUSVRMRV9JRCJdLCAxNikKICAgIGV4cGVjdGVkID0gZiJ7dGl0bGU6MDE2WH1fYnVpbGQiCiAgICBpZiByb290Lm5hbWUudXBwZXIoKSAhPSBleHBlY3RlZDoKICAgICAgICByYWlzZSB1cC5CdWlsZEVycm9yKGYiZXhwZWN0ZWQgZXh0cmFjdGVkIGJ1aWxkIGZvbGRlciB7ZXhwZWN0ZWR9LCBnb3Qge3Jvb3R9IikKICAgIGV4cm9vdCA9IHJvb3QgLyAiZXh0cmFjdCIKICAgIGlmIG5vdCBleHJvb3QuaXNfZGlyKCk6CiAgICAgICAgcmFpc2UgdXAuQnVpbGRFcnJvcihmIm1pc3NpbmcgZXh0cmFjdGlvbiBkaXJlY3Rvcnk6IHtleHJvb3R9IikKICAgIHNlbnRpbmVsID0gUGF0aChvcy5lbnZpcm9uLmdldCgiUlVOTkVSX1RFTVAiLCBzdHIocm9vdCkpKSAvICJwcmUtZXh0cmFjdGVkLW5vLWtleXMiCiAgICBzZW50aW5lbC5wYXJlbnQubWtkaXIocGFyZW50cz1UcnVlLCBleGlzdF9vaz1UcnVlKQogICAgc2VudGluZWwud3JpdGVfdGV4dCgidW51c2VkIHNlbnRpbmVsOyBleHRyYWN0aW9uIGFscmVhZHkgZXhpc3RzIiwgZW5jb2Rpbmc9InV0Zi04IikKICAgIHN5cy5hcmd2WzE6MV0gPSBbIi1rIiwgc3RyKHNlbnRpbmVsKV0KCiAgICBkZWYgc2NhbihfbnNwX2Rpcik6CiAgICAgICAgcmV0dXJuIHRpdGxlLCB7ImJhc2UiOiByb290LCAidXBkYXRlcyI6IFtdLCAiZGxjIjogW119CgogICAgZGVmIHZlcnNpb25zKF9mYW0sIF9idWlsZHMpOgogICAgICAgIGZvdW5kID0ge3AubmFtZTogTm9uZSBmb3IgcCBpbiBleHJvb3QuaXRlcmRpcigpCiAgICAgICAgICAgICAgICAgaWYgcC5pc19kaXIoKSBhbmQgcmUuZnVsbG1hdGNoKHIidlswLTldKyIsIHAubmFtZSl9CiAgICAgICAgaWYgbm90IGZvdW5kOgogICAgICAgICAgICByYWlzZSB1cC5CdWlsZEVycm9yKGYibm8gZXh0cmFjdGVkIHZlcnNpb24gZGlyZWN0b3JpZXMgdW5kZXIge2V4cm9vdH0iKQogICAgICAgIHJldHVybiBmb3VuZAoKICAgIGRlZiBwaWNrKF9mYW0sIGhhdmUsIHJlcXVlc3RlZCk6CiAgICAgICAgbWlzc2luZyA9IFt2IGZvciB2IGluIHJlcXVlc3RlZCBpZiB2IG5vdCBpbiBoYXZlXQogICAgICAgIGlmIG1pc3Npbmc6CiAgICAgICAgICAgIHJhaXNlIHVwLkJ1aWxkRXJyb3IoInByZXBhcmVkIGFyY2hpdmUgaXMgbWlzc2luZyByZXF1aXJlZCB2ZXJzaW9uKHMpOiAiICsgIiwgIi5qb2luKG1pc3NpbmcpKQogICAgICAgIHJldHVybiB7djogKHJvb3QsIE5vbmUpIGZvciB2IGluIHJlcXVlc3RlZH0KCiAgICBkZWYgZXh0cmFjdChfbngsIF9rZXlzLCBleCwgdmVyLCBfYmFzZSwgX3VwZGF0ZSwgX2NtcCwgX2xvZ3MsIF9nYW1lKToKICAgICAgICBkID0gZXggLyB2ZXIKICAgICAgICByZXF1aXJlZCA9IFtkIC8gIkV4ZUZTIiAvICJtYWluIiwgZCAvICJFeGVGUyIgLyAibWFpbi5ucGRtIiwKICAgICAgICAgICAgICAgICAgICBkIC8gImNvbnRyb2wubmFjcCIsIGQgLyAiUm9tRlMuaW1nIl0KICAgICAgICBtaXNzaW5nID0gW3N0cihwKSBmb3IgcCBpbiByZXF1aXJlZCBpZiBub3QgcC5pc19maWxlKCkgb3IgcC5zdGF0KCkuc3Rfc2l6ZSA9PSAwXQogICAgICAgIGlmIG1pc3Npbmc6CiAgICAgICAgICAgIHJhaXNlIHVwLkJ1aWxkRXJyb3IoImluY29tcGxldGUgcHJlcGFyZWQgZXh0cmFjdGlvbjogIiArICIsICIuam9pbihtaXNzaW5nKSkKICAgICAgICB1cC5zYXkoZiJyZXVzaW5nIHByZXBhcmVkIGV4dHJhY3RlZCBmaWxlcyBhdCB7ZH0iKQogICAgICAgIHJldHVybiBkCgogICAgZGVmIGFvYyhfbngsIF9rZXlzLCBfcmVwbywgd29yaywgX2FwcCwgX2ZhbSwgX2xvZ3MpOgogICAgICAgIGQgPSB3b3JrIC8gImFvYyIKICAgICAgICByZXR1cm4gZCBpZiBkLmlzX2RpcigpIGFuZCBhbnkoZC5pdGVyZGlyKCkpIGVsc2UgTm9uZQoKICAgIHVwLnNjYW5fbnNwcyA9IHNjYW4KICAgIHVwLmRlY29tcHJlc3NfbnN6ID0gbGFtYmRhIF9kLCBfYSwgZmFtLCBfaywgX2U6IGZhbQogICAgdXAubnNwX3ZlcnNpb25zID0gdmVyc2lvbnMKICAgIHVwLnBpY2tfbnNwcyA9IHBpY2sKICAgIHVwLmV4dHJhY3RfYnl0ZXMgPSBsYW1iZGEgX3AsIF9jOiAwCiAgICB1cC5leHRyYWN0ID0gZXh0cmFjdAogICAgdXAuZXh0cmFjdF9hb2MgPSBhb2MKICAgIHVwLnNhbWVfYnVpbGQgPSBsYW1iZGEgKl9hLCAqKl9rOiBOb25lCg==")
+          [System.IO.File]::WriteAllBytes("win\pre_extracted.py", $helper)
+          $wrapper = "win\build_ipa_windows.py"
+          $source = Get-Content -LiteralPath $wrapper -Raw
+          $hook = "    sys.argv[0] = str(REPO / 'scripts/build_ipa_from_nsp.py')"
+          $inject = @'
+              if os.environ.get('NXW_PREEXTRACTED_DIR'):
+                  sys.path.insert(0, str(WIN))
+                  import pre_extracted
+                  pre_extracted.install(up)
+          '@
+          if (-not $source.Contains($hook)) { throw "Could not locate the Windows driver hook; refusing an unverified patch." }
+          if (-not $source.Contains("import pre_extracted")) {
+            $source = $source.Replace($hook, $inject + [Environment]::NewLine + $hook)
+            Set-Content -LiteralPath $wrapper -Value $source -NoNewline -Encoding utf8
+          }
+          python -m py_compile win\pre_extracted.py win\build_ipa_windows.py
+          if ($LASTEXITCODE -ne 0) { throw "Pre-extracted adapter syntax check failed." }
+          Write-Host "Pre-extracted adapter installed and syntax-checked."
+
       - name: Compile IPA with Windows-native NXNative toolchain
         id: ipa
         working-directory: nxnative-windows
