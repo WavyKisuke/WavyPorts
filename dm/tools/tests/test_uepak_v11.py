@@ -11,7 +11,7 @@ REPO = Path(__file__).resolve().parents[3]
 sys.path[:0] = [str(REPO / 'dm/gfx/tools'), str(Path(__file__).parent)]
 import uepak
 _had_game = os.environ.get('DM_GAME')
-os.environ['DM_GAME'] = '010029B0118E8000'  # shader_split loads a game profile at import.
+os.environ['DM_GAME'] = '0100AB401F136000'  # Use the workflow's installed Guilty Gear Strive profile.
 import shader_split as ss
 if _had_game is None:
     del os.environ['DM_GAME']
