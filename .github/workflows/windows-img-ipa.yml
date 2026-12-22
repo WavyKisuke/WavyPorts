@@ -70,20 +70,11 @@ jobs:
           Write-Host ("Free bytes before downloads: {0:N0}" -f $free)
           if ($free -lt 35GB) { throw "At least 35 GiB free space is required for the prepared game, extraction and IPA build." }
 
-      - name: Validate required secrets
+      - name: Validate Ports access
         shell: pwsh
-        env:
-          TOOLCHAIN_URL: ${{ secrets.WINDOWS_TOOLCHAIN_URL }}
-          TOOLCHAIN_SHA256: ${{ secrets.WINDOWS_TOOLCHAIN_SHA256 }}
         run: |
           if ([string]::IsNullOrWhiteSpace($env:GH_TOKEN)) {
             throw "Missing HINOKAMI_STORAGE_TOKEN. It must have read access to WavyKisuke/Ports."
-          }
-          if ([string]::IsNullOrWhiteSpace($env:TOOLCHAIN_URL)) {
-            throw "Missing WINDOWS_TOOLCHAIN_URL. Add a private HTTPS ZIP containing the licensed Metal Developer Tools for Windows, iPhoneOS.sdk, spirv-cross.exe and zstd.exe."
-          }
-          if ([string]::IsNullOrWhiteSpace($env:TOOLCHAIN_SHA256)) {
-            throw "Missing WINDOWS_TOOLCHAIN_SHA256. Set the SHA-256 of the toolchain ZIP."
           }
 
       - name: Install Python, .NET 10 and LLVM
@@ -111,44 +102,54 @@ jobs:
           python -m pip install --disable-pip-version-check --no-cache-dir --upgrade pip
           python -m pip install --disable-pip-version-check --no-cache-dir lz4 "capstone>=5,<6" fonttools pillow "backports.zstd; python_version < '3.14'"
 
-      - name: Download and verify Windows Apple toolchain bundle
+      - name: Download Apple tools from Ports and install Metal tools
         shell: pwsh
-        env:
-          TOOLCHAIN_URL: ${{ secrets.WINDOWS_TOOLCHAIN_URL }}
-          TOOLCHAIN_SHA256: ${{ secrets.WINDOWS_TOOLCHAIN_SHA256 }}
         run: |
-          $zip = Join-Path $env:RUNNER_TEMP "nxnative-windows-toolchain.zip"
-          Invoke-WebRequest -Uri $env:TOOLCHAIN_URL -OutFile $zip
-          $actual = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
-          $expected = $env:TOOLCHAIN_SHA256.Trim().ToLowerInvariant()
-          if ($actual -ne $expected) { throw "Toolchain ZIP SHA-256 mismatch: expected $expected, got $actual" }
-          $root = Join-Path $env:RUNNER_TEMP "nxnative-toolchain"
-          Expand-Archive -LiteralPath $zip -DestinationPath $root -Force
-          $metal = Get-ChildItem -LiteralPath $root -Directory -Recurse | Where-Object { $_.Name -eq "Metal Developer Tools" } | Select-Object -First 1
-          if (-not $metal) { $metal = Get-ChildItem -LiteralPath $root -Directory | Where-Object { Test-Path (Join-Path $_.FullName "ios") -or (Test-Path (Join-Path $_.FullName "bin\metal.exe")) } | Select-Object -First 1 }
-          $sdk = Get-ChildItem -LiteralPath $root -Directory -Recurse | Where-Object { $_.Name -like "iPhoneOS*.sdk" -and (Test-Path (Join-Path $_.FullName "SDKSettings.plist") -or Test-Path (Join-Path $_.FullName "SDKSettings.json")) } | Select-Object -First 1
-          $spirv = Get-ChildItem -LiteralPath $root -Filter "spirv-cross.exe" -File -Recurse | Select-Object -First 1
-          $zstd = Get-ChildItem -LiteralPath $root -Filter "zstd.exe" -File -Recurse | Select-Object -First 1
-          if (-not $metal -or -not $sdk -or -not $spirv -or -not $zstd) { throw "Toolchain ZIP must contain Metal Developer Tools, iPhoneOS*.sdk, spirv-cross.exe and zstd.exe." }
-          $llvm = Join-Path $env:ProgramFiles "LLVM"
+          $toolDir = Join-Path $env:RUNNER_TEMP "ports-tools"
+          New-Item -ItemType Directory -Force -Path $toolDir | Out-Null
+          gh release download Tools --repo WavyKisuke/Ports --pattern "Metal_Developer_Tools6.2Windows.exe" --pattern "Xcode_27.3.xip" --dir $toolDir
+          if ($LASTEXITCODE -ne 0) { throw "Could not download the Apple tools from WavyKisuke/Ports release Tools." }
+          $metalInstaller = Join-Path $toolDir "Metal_Developer_Tools6.2Windows.exe"
+          $xip = Join-Path $toolDir "Xcode_27.3.xip"
+          if (-not (Test-Path $metalInstaller) -or -not (Test-Path $xip)) { throw "Ports Tools release is missing the expected Metal installer or Xcode XIP." }
+          $metalRoot = Join-Path $env:ProgramFiles "Metal Developer Tools"
+          $p = Start-Process -FilePath $metalInstaller -ArgumentList @("/S", "/D=$metalRoot") -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "Metal Developer Tools installer failed with exit code $($p.ExitCode)." }
+          if (-not (Test-Path $metalRoot)) { throw "Metal Developer Tools did not install to $metalRoot." }
+          python nxnative-windows\win\sdk\extract_xip.py $xip (Join-Path $env:GITHUB_WORKSPACE "nxnative-windows\win\sdk\out")
+          if ($LASTEXITCODE -ne 0) { throw "Could not extract the iPhoneOS SDK from Xcode_27.3.xip." }
+          $sdk = Get-ChildItem -LiteralPath (Join-Path $env:GITHUB_WORKSPACE "nxnative-windows\win\sdk\out") -Directory -Filter "iPhoneOS*.sdk" | Select-Object -First 1
+          if (-not $sdk) { throw "Xcode XIP extraction completed without an iPhoneOS SDK." }
+          Write-Host "Apple tools installed: Metal=$metalRoot; iOS SDK=$($sdk.FullName)"
+
+      - name: Install Vulkan SDK and zstd
+        shell: pwsh
+        run: |
+          winget install --id KhronosGroup.VulkanSDK -e --silent --accept-package-agreements --accept-source-agreements
+          if ($LASTEXITCODE -ne 0) { throw "Vulkan SDK installation failed; spirv-cross is required by the Windows builder." }
+          winget install --id Meta.Zstandard -e --silent --accept-package-agreements --accept-source-agreements
+          if ($LASTEXITCODE -ne 0) { throw "Zstandard installation failed; zstd.exe is required to unpack the prepared Ports archive." }
+          $spirv = Get-ChildItem -LiteralPath "C:\VulkanSDK" -Filter "spirv-cross.exe" -File -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $spirv) { throw "Vulkan SDK installed but spirv-cross.exe was not found under C:\VulkanSDK." }
+          $zstd = Get-Command "zstd.exe" -ErrorAction SilentlyContinue
+          if (-not $zstd) {
+            $zstd = Get-ChildItem -LiteralPath $env:ProgramFiles,"$env:ProgramFiles(x86)","$env:LOCALAPPDATA\Microsoft\WinGet\Packages" -Filter "zstd.exe" -File -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+          }
+          if (-not $zstd) { throw "Zstandard installed but zstd.exe could not be located." }
+          $sdk = Get-ChildItem -LiteralPath (Join-Path $env:GITHUB_WORKSPACE "nxnative-windows\win\sdk\out") -Directory -Filter "iPhoneOS*.sdk" | Select-Object -First 1
           $tc = @{
-            llvm = $llvm
-            metal_tools = $metal.FullName
+            llvm = (Join-Path $env:ProgramFiles "LLVM")
+            metal_tools = (Join-Path $env:ProgramFiles "Metal Developer Tools")
             ios_sdk = $sdk.FullName
             spirv_cross_dir = $spirv.DirectoryName
-            zstd_dir = $zstd.DirectoryName
+            zstd_dir = if ($zstd.Source) { Split-Path -Parent $zstd.Source } else { $zstd.DirectoryName }
             std_font = "$env:WINDIR\Fonts\arial.ttf"
             ios_deployment = "26.0"
             metal_ios_target = "18.0"
             bundle_prefix = "org.nxnativewindows"
           } | ConvertTo-Json
           $tc | Set-Content -LiteralPath (Join-Path $env:GITHUB_WORKSPACE "nxnative-windows\win\toolchain.json") -Encoding utf8
-          "NXW_LLVM=$llvm" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-          "NXW_METAL_TOOLS=$($metal.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-          "NXW_IOS_SDK=$($sdk.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-          "SPIRV_CROSS=$($spirv.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-          "ZSTD=$($zstd.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-          Write-Host "Toolchain bundle validated."
+          Write-Host "Windows toolchain paths configured from Ports assets and runner-installed tools."
 
       - name: Validate Windows build toolchain
         working-directory: nxnative-windows
