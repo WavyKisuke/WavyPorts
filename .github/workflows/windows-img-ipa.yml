@@ -374,7 +374,6 @@ def install(up):
 '@
           [System.IO.File]::WriteAllText("win\pre_extracted.py", $helper, [System.Text.UTF8Encoding]::new($false))
 
-          [System.IO.File]::WriteAllBytes("win\pre_extracted.py", $helper)
           $wrapper = "win\build_ipa_windows.py"
           $source = Get-Content -LiteralPath $wrapper -Raw
           $hook = "    sys.argv[0] = str(REPO / 'scripts/build_ipa_from_nsp.py')"
