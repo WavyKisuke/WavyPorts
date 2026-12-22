@@ -109,6 +109,15 @@ jobs:
           python -m py_compile $compile
           if ($LASTEXITCODE -ne 0) { throw "Fork shader reader syntax check failed." }
           Write-Host "Installed and syntax-checked the fork's UE Pak v9 / inline LSLG shader readers."
+          $aesSource = Join-Path $env:GITHUB_WORKSPACE "nxnative-overlay\\win\\patches\\aes_windows.py"
+          $aesTarget = Join-Path $dst "dm\\tools\\aes.py"
+          if (-not (Test-Path -LiteralPath $aesSource -PathType Leaf)) {
+            throw "Windows AES helper is missing: $aesSource"
+          }
+          Copy-Item -LiteralPath $aesSource -Destination $aesTarget -Force
+          python -m py_compile $aesTarget
+          if ($LASTEXITCODE -ne 0) { throw "Windows AES helper failed Python syntax validation." }
+          Write-Host "Installed Windows-compatible AES ECB/CBC helper for the Unreal Pak reader."
 
           # The provisional profile guess does not know this game's inline UE shader layout.
           # Install the researched title profile into the actual NXNativeWindows checkout.
@@ -214,7 +223,9 @@ jobs:
         shell: pwsh
         run: |
           python -m pip install --disable-pip-version-check --no-cache-dir --upgrade pip
-          python -m pip install --disable-pip-version-check --no-cache-dir lz4 "capstone>=5,<6" fonttools pillow "backports.zstd; python_version < '3.14'"
+          python -m pip install --disable-pip-version-check --no-cache-dir lz4 "capstone>=5,<6" fonttools pillow pycryptodome "backports.zstd; python_version < '3.14'"
+          python -c "from Crypto.Cipher import AES; from aes import decrypt; key=bytes(range(16)); plain=bytes(range(16)); iv=bytes(range(16,32)); assert decrypt(key, AES.new(key, AES.MODE_ECB).encrypt(plain)) == plain; assert decrypt(key, AES.new(key, AES.MODE_CBC, iv).encrypt(plain), iv) == plain; print('Windows AES ECB/CBC self-test passed.')"
+          if ($LASTEXITCODE -ne 0) { throw "Windows AES dependency or ECB/CBC self-test failed." }
 
       - name: Download, verify and install Apple toolchain from Ports/Tools
         shell: pwsh
