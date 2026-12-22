@@ -56,6 +56,11 @@ jobs:
           path: nxnative-overlay
           persist-credentials: false
 
+      - name: Set up Python for overlay validation
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
       - name: Apply pre-extracted build support overlay
         shell: pwsh
         run: |
@@ -65,6 +70,8 @@ jobs:
           if (-not (Test-Path -LiteralPath $driver -PathType Leaf)) { throw "Upstream Windows driver is missing: $driver" }
           python $overlay $driver
           if ($LASTEXITCODE -ne 0) { throw "Could not apply pre-extracted build support overlay." }
+          python -m py_compile $driver
+          if ($LASTEXITCODE -ne 0) { throw "The overlaid upstream Windows driver failed Python syntax validation." }
 
       - name: Patch Clang CPU target for Windows LLVM
         working-directory: nxnative-windows
@@ -114,11 +121,6 @@ jobs:
           if ([string]::IsNullOrWhiteSpace($env:GH_TOKEN)) {
             throw "Missing HINOKAMI_STORAGE_TOKEN. It must have read access to WavyKisuke/Ports."
           }
-
-      - name: Install Python, .NET 10 and LLVM
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
 
       - name: Install .NET SDK 10
         uses: actions/setup-dotnet@v4
