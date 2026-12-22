@@ -270,8 +270,14 @@ jobs:
           tar.exe -xf "$archive.tar" -C $env:BUILD_ROOT
           if ($LASTEXITCODE -ne 0) { throw "Prepared game archive extraction failed." }
           $gameBuild = Join-Path $env:BUILD_ROOT "$($env:TITLE_ID)_build"
+          $inputStage = Join-Path $env:BUILD_ROOT "$($env:TITLE_ID)_input"
           $romfs = Join-Path $gameBuild "extract\$($env:PACKAGE_VERSION)\RomFS.img"
           if (-not (Test-Path $romfs) -or (Get-Item $romfs).Length -eq 0) { throw "Prepared build is missing $romfs." }
+          if (-not (Test-Path $inputStage)) { throw "This prepared release contains only the extracted build, not the original NSP/XCI packages. Rerun the Linux preparation workflow after updating its package-staging step." }
+          $packages = @(Get-ChildItem -LiteralPath $inputStage -File | Where-Object { $_.Extension.ToLowerInvariant() -in @(".nsp",".nsz",".xci",".xcz") })
+          if (-not ($packages | Where-Object { $_.Name.StartsWith("Base_") })) { throw "Prepared release is missing its staged base NSP/XCI package." }
+          foreach ($package in $packages) { Copy-Item -LiteralPath $package.FullName -Destination $gameBuild -Force }
+          Write-Host "Restored $($packages.Count) source game/update/DLC package(s) beside the cached build."
           "GAME_BUILD=$gameBuild" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           Write-Host "Prepared game tree restored: $gameBuild"
 
