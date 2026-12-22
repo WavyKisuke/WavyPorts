@@ -157,14 +157,33 @@ jobs:
 
           $metalInstallRoot = Join-Path $root "metal-install"
           New-Item -ItemType Directory -Force -Path $metalInstallRoot | Out-Null
+          # Apple documents /S /D=<folder> for unattended installs. Some installer
+          # builds still resolve the default Program Files location, so check both.
           $install = Start-Process -FilePath $metalInstaller -ArgumentList @("/S", "/D=$metalInstallRoot") -Wait -PassThru -NoNewWindow
           if ($install.ExitCode -ne 0) { throw "Metal Developer Tools installer exited with code $($install.ExitCode)." }
-          $metalExe = Get-ChildItem -LiteralPath $metalInstallRoot -Filter "metal.exe" -File -Recurse | Select-Object -First 1
-          $metallibExe = Get-ChildItem -LiteralPath $metalInstallRoot -Filter "metallib.exe" -File -Recurse | Select-Object -First 1
-          if (-not $metalExe -or -not $metallibExe) { throw "Metal installer completed but metal.exe or metallib.exe was not found." }
-          if ($metalExe.DirectoryName -ne $metallibExe.DirectoryName) { throw "metal.exe and metallib.exe were installed in different directories." }
-          # NXNativeWindows 6.x uses one versioned bin folder with target triples.
-          $metalRoot = Split-Path $metalExe.DirectoryName -Parent
+          $metalRoots = @(
+            $metalInstallRoot,
+            (Join-Path $env:ProgramFiles "Metal Developer Tools"),
+            (Join-Path $env:ProgramFiles "Metal Developer Tools 6.2"),
+            (Join-Path ${env:ProgramFiles(x86)} "Metal Developer Tools")
+          ) | Where-Object { $_ -and (Test-Path $_) } | Select-Object -Unique
+          # Metal 6.x ships stable bin/metal.exe and bin/metallib.exe launchers;
+          # the actual versioned compiler binaries live below metal/<build>/bin.
+          $metalRoot = $metalRoots | Where-Object {
+            (Test-Path (Join-Path $_ "bin\metal.exe")) -and
+            (Test-Path (Join-Path $_ "bin\metallib.exe"))
+          } | Select-Object -First 1
+          if (-not $metalRoot) {
+            $found = foreach ($dir in $metalRoots) {
+              Get-ChildItem -LiteralPath $dir -Filter "metal.exe" -File -Recurse -ErrorAction SilentlyContinue |
+                Select-Object -ExpandProperty FullName
+            }
+            Write-Host "Metal installer search roots: $($metalRoots -join '; ')"
+            Write-Host "Discovered metal.exe paths: $($found -join '; ')"
+            throw "Metal installer completed but the expected bin\metal.exe and bin\metallib.exe launchers were not found."
+          }
+          Write-Host "Metal Developer Tools root: $metalRoot"
+          Get-ChildItem -LiteralPath (Join-Path $metalRoot "bin") -File | Select-Object Name,Length
 
           $sdkOut = Join-Path $root "ios-sdk"
           New-Item -ItemType Directory -Force -Path $sdkOut | Out-Null
