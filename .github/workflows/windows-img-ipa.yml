@@ -282,7 +282,96 @@ jobs:
         working-directory: nxnative-windows
         shell: pwsh
         run: |
-          $helper = [Convert]::FromBase64String("ZnJvbSBwYXRobGliIGltcG9ydCBQYXRoCmltcG9ydCBvcywgcmUsIHN5cwoKZGVmIGluc3RhbGwodXApOgogICAgcm9vdCA9IFBhdGgob3MuZW52aXJvblsiTlhXX1BSRUVYVFJBQ1RFRF9ESVIiXSkucmVzb2x2ZSgpCiAgICB0aXRsZSA9IGludChvcy5lbnZpcm9uWyJUSVRMRV9JRCJdLCAxNikKICAgIGV4cGVjdGVkID0gZiJ7dGl0bGU6MDE2WH1fYnVpbGQiCiAgICBpZiByb290Lm5hbWUudXBwZXIoKSAhPSBleHBlY3RlZC51cHBlcigpOgogICAgICAgIHJhaXNlIHVwLkJ1aWxkRXJyb3IoZiJleHBlY3RlZCBleHRyYWN0ZWQgYnVpbGQgZm9sZGVyIHtleHBlY3RlZH0sIGdvdCB7cm9vdH0iKQogICAgcHJvZmlsZV9yb290ID0gcm9vdCAvICJwcm9maWxlIgogICAgaWYgKHByb2ZpbGVfcm9vdCAvIGYie3RpdGxlOjAxNlh9IiAvICJnYW1lLnRzdiIpLmlzX2ZpbGUoKToKICAgICAgICBvcy5lbnZpcm9uWyJETV9HQU1FU19ESVIiXSA9IHN0cihwcm9maWxlX3Jvb3QpCiAgICBleHJvb3QgPSByb290IC8gImV4dHJhY3QiCiAgICBpZiBub3QgZXhyb290LmlzX2RpcigpOgogICAgICAgIHJhaXNlIHVwLkJ1aWxkRXJyb3IoZiJtaXNzaW5nIGV4dHJhY3Rpb24gZGlyZWN0b3J5OiB7ZXhyb290fSIpCiAgICBzZW50aW5lbCA9IFBhdGgob3MuZW52aXJvbi5nZXQoIlJVTk5FUl9URU1QIiwgc3RyKHJvb3QpKSkgLyAicHJlLWV4dHJhY3RlZC1uby1rZXlzIgogICAgc2VudGluZWwucGFyZW50Lm1rZGlyKHBhcmVudHM9VHJ1ZSwgZXhpc3Rfb2s9VHJ1ZSkKICAgIHNlbnRpbmVsLndyaXRlX3RleHQoInVudXNlZCBzZW50aW5lbDsgZXh0cmFjdGlvbiBhbHJlYWR5IGV4aXN0cyIsIGVuY29kaW5nPSJ1dGYtOCIpCiAgICBzeXMuYXJndlsxOjFdID0gWyItayIsIHN0cihzZW50aW5lbCldCgogICAgZGVmIHNjYW4oX25zcF9kaXIpOgogICAgICAgIHJldHVybiB0aXRsZSwgeyJiYXNlIjogcm9vdCwgInVwZGF0ZXMiOiBbXSwgImRsYyI6IFtdfQoKICAgIGRlZiB2ZXJzaW9ucyhfZmFtLCBfYnVpbGRzKToKICAgICAgICBmb3VuZCA9IHtwLm5hbWU6IE5vbmUgZm9yIHAgaW4gZXhyb290Lml0ZXJkaXIoKQogICAgICAgICAgICAgICAgIGlmIHAuaXNfZGlyKCkgYW5kIHJlLmZ1bGxtYXRjaChyInZbMC05XSsiLCBwLm5hbWUpfQogICAgICAgIGlmIG5vdCBmb3VuZDoKICAgICAgICAgICAgcmFpc2UgdXAuQnVpbGRFcnJvcihmIm5vIGV4dHJhY3RlZCB2ZXJzaW9uIGRpcmVjdG9yaWVzIHVuZGVyIHtleHJvb3R9IikKICAgICAgICByZXR1cm4gZm91bmQKCiAgICBkZWYgcGljayhfZmFtLCBoYXZlLCByZXF1ZXN0ZWQpOgogICAgICAgIG1pc3NpbmcgPSBbdiBmb3IgdiBpbiByZXF1ZXN0ZWQgaWYgdiBub3QgaW4gaGF2ZV0KICAgICAgICBpZiBtaXNzaW5nOgogICAgICAgICAgICByYWlzZSB1cC5CdWlsZEVycm9yKCJwcmVwYXJlZCBhcmNoaXZlIGlzIG1pc3NpbmcgcmVxdWlyZWQgdmVyc2lvbihzKTogIiArICIsICIuam9pbihtaXNzaW5nKSkKICAgICAgICByZXR1cm4ge3Y6IChyb290LCBOb25lKSBmb3IgdiBpbiByZXF1ZXN0ZWR9CgogICAgZGVmIGV4dHJhY3QoX254LCBfa2V5cywgZXgsIHZlciwgX2Jhc2UsIF91cGRhdGUsIF9jbXAsIF9sb2dzLCBfZ2FtZSk6CiAgICAgICAgZCA9IGV4IC8gdmVyCiAgICAgICAgcmVxdWlyZWQgPSBbZCAvICJFeGVGUyIgLyAibWFpbiIsIGQgLyAiRXhlRlMiIC8gIm1haW4ubnBkbSIsCiAgICAgICAgICAgICAgICAgICAgZCAvICJjb250cm9sLm5hY3AiLCBkIC8gIlJvbUZTLmltZyJdCiAgICAgICAgbWlzc2luZyA9IFtzdHIocCkgZm9yIHAgaW4gcmVxdWlyZWQgaWYgbm90IHAuaXNfZmlsZSgpIG9yIHAuc3RhdCgpLnN0X3NpemUgPT0gMF0KICAgICAgICBpZiBtaXNzaW5nOgogICAgICAgICAgICByYWlzZSB1cC5CdWlsZEVycm9yKCJpbmNvbXBsZXRlIHByZXBhcmVkIGV4dHJhY3Rpb246ICIgKyAiLCAiLmpvaW4obWlzc2luZykpCiAgICAgICAgdXAuc2F5KGYicmV1c2luZyBwcmVwYXJlZCBleHRyYWN0ZWQgZmlsZXMgYXQge2R9IikKICAgICAgICByZXR1cm4gZAoKICAgIGRlZiBhb2MoX254LCBfa2V5cywgX3JlcG8sIHdvcmssIF9hcHAsIF9mYW0sIF9sb2dzKToKICAgICAgICBkID0gd29yayAvICJhb2MiCiAgICAgICAgcmV0dXJuIGQgaWYgZC5pc19kaXIoKSBhbmQgYW55KGQuaXRlcmRpcigpKSBlbHNlIE5vbmUKCiAgICB1cC5zY2FuX25zcHMgPSBzY2FuCiAgICB1cC5kZWNvbXByZXNzX25zeiA9IGxhbWJkYSBfZCwgX2EsIGZhbSwgX2ssIF9lOiBmYW0KICAgIHVwLm5zcF92ZXJzaW9ucyA9IHZlcnNpb25zCiAgICB1cC5waWNrX25zcHMgPSBwaWNrCiAgICB1cC5leHRyYWN0X2J5dGVzID0gbGFtYmRhIF9wLCBfYzogMAogICAgdXAuZXh0cmFjdCA9IGV4dHJhY3QKICAgIHVwLmV4dHJhY3RfYW9jID0gYW9jCiAgICBkZWYgbm9fcHJvZmlsZV9mYWxsYmFjaygqX2EsICoqX2spOgogICAgICAgIHJhaXNlIHVwLkJ1aWxkRXJyb3IoIm5vIHJlZ2lzdGVyZWQgZ2FtZSBwcm9maWxlIGlzIGF2YWlsYWJsZSBmb3IgdGhpcyB0aXRsZSBJRDsgcHJlcGFyZWQtZXh0cmFjdGlvbiBtb2RlIHdpbGwgbm90IGF0dGVtcHQgTlNQIHN1cnZleSBvciBkZWNyeXB0aW9uIikKICAgIHVwLnNhbWVfYnVpbGQgPSBub19wcm9maWxlX2ZhbGxiYWNrCg==")
+          $helper = @'
+from pathlib import Path
+import os, re, sys
+
+def install(up):
+    root = Path(os.environ["NXW_PREEXTRACTED_DIR"]).resolve()
+    title = int(os.environ["TITLE_ID"], 16)
+    version = os.environ["PACKAGE_VERSION"]
+    expected = f"{title:016X}_build"
+    if root.name.upper() != expected.upper():
+        raise up.BuildError(f"expected extracted build folder {expected}, got {root.name}")
+
+    exroot = root / "extract"
+    game = exroot / version
+    exefs = game / "ExeFS"
+    required = [exefs / "main", exefs / "main.npdm", game / "control.nacp", game / "RomFS.img"]
+    missing = [str(p) for p in required if not p.is_file() or p.stat().st_size == 0]
+    if missing:
+        raise up.BuildError("prepared extraction is incomplete: " + ", ".join(missing))
+
+    # The prepared archive may not contain a hand-authored profile. In that case,
+    # generate the normal upstream provisional profile from the already-extracted
+    # ExeFS + RomFS image; this reads the files and does not need NSPs or prod.keys.
+    profile_root = root / "profile"
+    profile_dir = profile_root / f"{title:016X}"
+    if not (profile_dir / "game.tsv").is_file():
+        sys.path.insert(0, str(up.REPO / "dm/games"))
+        sys.path.insert(0, str(up.REPO / "dm/tools"))
+        import profile_guess
+        import nacp
+        facts = profile_guess.facts_of(exefs, up.rfs.source(game))
+        app_name = nacp.name(game / "control.nacp") or f"{title:016X}"
+        display = nacp.version(game / "control.nacp") or "?"
+        up.write_profile(profile_dir, title, {
+            "F": facts,
+            "name": app_name,
+            "survey": "prepared extracted build in Ports",
+            "version": version,
+            "display": display,
+        })
+    if not (profile_dir / "game.tsv").is_file():
+        raise up.BuildError(f"could not create a game profile from the prepared extraction: {profile_dir}")
+
+    os.environ["DM_GAMES_DIR"] = str(profile_root)
+    os.environ["DM_GAMES_FIRST"] = "1"
+    up.say(f"using extracted build {version}; game profile: {profile_dir}")
+
+    sentinel = Path(os.environ.get("RUNNER_TEMP", str(root))) / "pre-extracted-no-keys"
+    sentinel.parent.mkdir(parents=True, exist_ok=True)
+    sentinel.write_text("unused sentinel; prepared extraction is already present", encoding="utf-8")
+    sys.argv[1:1] = ["-k", str(sentinel)]
+
+    def scan(_nsp_dir):
+        return title, {"base": root, "updates": [], "dlc": []}
+
+    def versions(_fam, _builds):
+        return {p.name: None for p in exroot.iterdir() if p.is_dir() and re.fullmatch(r"v[0-9]+", p.name)}
+
+    def pick(_fam, have, requested):
+        missing_versions = [v for v in requested if v not in have]
+        if missing_versions:
+            raise up.BuildError("prepared archive is missing version(s): " + ", ".join(missing_versions))
+        return {v: (root, None) for v in requested}
+
+    def extract(_nx, _keys, ex, ver, _base, _update, _cmp, _logs, _game):
+        d = ex / ver
+        required_files = [d / "ExeFS/main", d / "ExeFS/main.npdm", d / "control.nacp", d / "RomFS.img"]
+        absent = [str(p) for p in required_files if not p.is_file() or p.stat().st_size == 0]
+        if absent:
+            raise up.BuildError("prepared extraction is missing required files: " + ", ".join(absent))
+        up.say(f"reusing prepared extracted files at {d}")
+        return d
+
+    def aoc(_nx, _keys, _repo, work, _app, _fam, _logs):
+        d = work / "aoc"
+        return d if d.is_dir() and any(d.iterdir()) else None
+
+    up.scan_nsps = scan
+    up.decompress_nsz = lambda _d, _a, fam, _k, _e: fam
+    up.nsp_versions = versions
+    up.pick_nsps = pick
+    up.extract_bytes = lambda _p, _c: 0
+    up.extract = extract
+    up.extract_aoc = aoc
+    def no_profile_fallback(*_a, **_k):
+        raise up.BuildError(f"no game profile could be loaded or generated for {title:016X}; check the profile generation log above")
+    up.same_build = no_profile_fallback
+'@
+          [System.IO.File]::WriteAllText("win\pre_extracted.py", $helper, [System.Text.UTF8Encoding]::new($false))
+
           [System.IO.File]::WriteAllBytes("win\pre_extracted.py", $helper)
           $wrapper = "win\build_ipa_windows.py"
           $source = Get-Content -LiteralPath $wrapper -Raw
