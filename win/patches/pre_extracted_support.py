@@ -16,8 +16,7 @@ marker = "    sys.argv[0] = str(REPO / 'scripts/build_ipa_from_nsp.py')\n"
 if source.count(marker) != 1:
     raise SystemExit("Upstream Windows driver layout changed; refusing to apply the pre-extracted overlay.")
 
-injection = r'''
-    # NXNative overlay: consume an existing extraction without scanning or extracting NSP/XCI packages.
+injection = r'''\n    # Force Python's own streams to UTF-8; Windows console encoding alone is not enough.\n    for _stream in (sys.stdout, sys.stderr):\n        try:\n            _stream.reconfigure(encoding='utf-8', errors='replace')\n        except (AttributeError, OSError):\n            pass\n\n    # NXNative overlay: consume an existing extraction without scanning or extracting NSP/XCI packages.
     if '--pre-extracted' in sys.argv or any(a.startswith('--pre-extracted=') for a in sys.argv):
         def _take_option(name):
             for i, value in enumerate(sys.argv[1:], 1):
