@@ -1,4 +1,4 @@
-name: NXNative Windows IPA Builder
+name: NXNative Windows IMG + IPA Builder
 
 on:
   workflow_dispatch:
@@ -23,12 +23,12 @@ permissions:
   contents: read
 
 concurrency:
-  group: nxnative-windows-ipa
+  group: nxnative-windows-img-ipa
   cancel-in-progress: false
 
 jobs:
   build:
-    name: Windows — compile IPA only
+    name: Windows — prepare IMG and compile IPA
     runs-on: windows-latest
     timeout-minutes: 360
     env:
@@ -47,21 +47,6 @@ jobs:
           ref: main
           path: nxnative-windows
           persist-credentials: false
-
-      - name: Use portable ARM64 compiler target
-        working-directory: nxnative-windows
-        shell: pwsh
-        run: |
-          $source = "win/build_app.py"
-          $text = Get-Content -LiteralPath $source -Raw
-          $unsupported = "'-mcpu=apple-a18', "
-          if (-not $text.Contains($unsupported)) {
-            throw "Expected apple-a18 CPU flag was not found in win/build_app.py; refusing an unverified patch."
-          }
-          $text = $text.Replace($unsupported, "")
-          if ($text.Contains("apple-a18")) { throw "Unsupported apple-a18 target remains after patch." }
-          Set-Content -LiteralPath $source -Value $text -NoNewline -Encoding utf8
-          Write-Host "Removed the unsupported apple-a18 tuning flag; compile remains arm64-apple-ios and uses the portable ARM64 target."
 
       - name: Free runner disk space and preflight
         shell: pwsh
@@ -83,16 +68,23 @@ jobs:
           $free = (Get-PSDrive D -ErrorAction SilentlyContinue).Free
           if (-not $free) { $free = (Get-PSDrive C).Free }
           Write-Host ("Free bytes before downloads: {0:N0}" -f $free)
-          if ($free -lt 50GB) { throw "At least 50 GiB free space is required for the Xcode SDK extraction, prepared game and IPA build." }
+          if ($free -lt 35GB) { throw "At least 35 GiB free space is required for the prepared game, extraction and IPA build." }
 
-      - name: Validate Ports access
+      - name: Validate required secrets
         shell: pwsh
+        env:
+          TOOLCHAIN_URL: ${{ secrets.WINDOWS_TOOLCHAIN_URL }}
+          TOOLCHAIN_SHA256: ${{ secrets.WINDOWS_TOOLCHAIN_SHA256 }}
         run: |
           if ([string]::IsNullOrWhiteSpace($env:GH_TOKEN)) {
             throw "Missing HINOKAMI_STORAGE_TOKEN. It must have read access to WavyKisuke/Ports."
           }
-          gh release view Tools --repo WavyKisuke/Ports --json tagName,assets | Out-Null
-          if ($LASTEXITCODE -ne 0) { throw "Cannot access the Apple toolchain release Ports/Tools with HINOKAMI_STORAGE_TOKEN." }
+          if ([string]::IsNullOrWhiteSpace($env:TOOLCHAIN_URL)) {
+            throw "Missing WINDOWS_TOOLCHAIN_URL. Add a private HTTPS ZIP containing the licensed Metal Developer Tools for Windows, iPhoneOS.sdk, spirv-cross.exe and zstd.exe."
+          }
+          if ([string]::IsNullOrWhiteSpace($env:TOOLCHAIN_SHA256)) {
+            throw "Missing WINDOWS_TOOLCHAIN_SHA256. Set the SHA-256 of the toolchain ZIP."
+          }
 
       - name: Install Python, .NET 10 and LLVM
         uses: actions/setup-python@v5
@@ -113,111 +105,38 @@ jobs:
           if (-not (Test-Path (Join-Path $llvm "ld64.lld.exe"))) { throw "LLVM ld64.lld.exe was not installed." }
           "$llvm" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
 
-      - name: Install Vulkan SDK (SPIRV-Cross)
-        shell: pwsh
-        run: |
-          choco install vulkan-sdk -y --no-progress
-          $spirv = Get-ChildItem -Path "C:\VulkanSDK" -Filter "spirv-cross.exe" -File -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
-          if (-not $spirv) {
-            $spirv = Get-ChildItem -Path "$env:ProgramFiles" -Filter "spirv-cross.exe" -File -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
-          }
-          if (-not $spirv) { throw "Vulkan SDK installed but spirv-cross.exe was not found." }
-          "NXW_SPIRV_CROSS_DIR=$($spirv.DirectoryName)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-          Write-Host "SPIRV-Cross found at $($spirv.FullName)"
-
-      - name: Install Zstandard CLI
-        shell: pwsh
-        run: |
-          $release = Invoke-RestMethod -Uri "https://api.github.com/repos/facebook/zstd/releases/latest" -Headers @{ "User-Agent" = "nxnative-windows-builder" }
-          $asset = $release.assets | Where-Object { $_.name -match "win64.*\.zip$|win-x64.*\.zip$" } | Select-Object -First 1
-          if (-not $asset) { throw "Could not find an official Windows x64 Zstandard release archive." }
-          $zip = Join-Path $env:RUNNER_TEMP $asset.name
-          Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $zip
-          $dest = Join-Path $env:RUNNER_TEMP "zstd-cli"
-          Expand-Archive -LiteralPath $zip -DestinationPath $dest -Force
-          $zstd = Get-ChildItem -LiteralPath $dest -Filter "zstd.exe" -File -Recurse | Select-Object -First 1
-          if (-not $zstd) { throw "Official Zstandard archive did not contain zstd.exe." }
-          "NXW_ZSTD_DIR=$($zstd.DirectoryName)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-          Write-Host "Zstandard found at $($zstd.FullName)"
-
       - name: Install Python dependencies
         shell: pwsh
         run: |
           python -m pip install --disable-pip-version-check --no-cache-dir --upgrade pip
           python -m pip install --disable-pip-version-check --no-cache-dir lz4 "capstone>=5,<6" fonttools pillow "backports.zstd; python_version < '3.14'"
 
-      - name: Download, verify and install Apple toolchain from Ports/Tools
+      - name: Download and verify Windows Apple toolchain bundle
         shell: pwsh
+        env:
+          TOOLCHAIN_URL: ${{ secrets.WINDOWS_TOOLCHAIN_URL }}
+          TOOLCHAIN_SHA256: ${{ secrets.WINDOWS_TOOLCHAIN_SHA256 }}
         run: |
-          # Download the exact, SHA-256-pinned assets from the private Ports release.
-          # Keep the Xcode archive and extracted SDK on D:, not the small C: runner temp drive.
-          $root = Join-Path $env:BUILD_ROOT "apple-toolchain"
-          New-Item -ItemType Directory -Force -Path $root | Out-Null
-          gh release download Tools --repo WavyKisuke/Ports --pattern "Metal_Developer_Tools6.2Windows.exe" --dir $root
-          if ($LASTEXITCODE -ne 0) { throw "Could not download Metal Developer Tools from Ports/Tools." }
-          gh release download Tools --repo WavyKisuke/Ports --pattern "Xcode_27.3.xip" --dir $root
-          if ($LASTEXITCODE -ne 0) { throw "Could not download Xcode 27.3 from Ports/Tools." }
-
-          $metalInstaller = Join-Path $root "Metal_Developer_Tools6.2Windows.exe"
-          $xip = Join-Path $root "Xcode_27.3.xip"
-          $expected = @{
-            "Metal_Developer_Tools6.2Windows.exe" = "f6f24c4b1fecd69f9495d302837b0edc55b2c4a209ba072e53dd9b5d00c6327e"
-            "Xcode_27.3.xip" = "7307a3ab8971f034b243b66acec488dfa7d783c64338aed7f85bbd4236ee93b0"
-          }
-          foreach ($file in @($metalInstaller,$xip)) {
-            $actual = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant()
-            $want = $expected[(Split-Path $file -Leaf)]
-            if ($actual -ne $want) { throw "SHA-256 mismatch for $file; expected $want, got $actual." }
-          }
-
-          $metalInstallRoot = Join-Path $root "metal-install"
-          New-Item -ItemType Directory -Force -Path $metalInstallRoot | Out-Null
-          # Apple documents /S /D=<folder> for unattended installs. Some installer
-          # builds still resolve the default Program Files location, so check both.
-          $install = Start-Process -FilePath $metalInstaller -ArgumentList @("/S", "/D=$metalInstallRoot") -Wait -PassThru -NoNewWindow
-          if ($install.ExitCode -ne 0) { throw "Metal Developer Tools installer exited with code $($install.ExitCode)." }
-          $metalRoots = @(
-            $metalInstallRoot,
-            (Join-Path $env:ProgramFiles "Metal Developer Tools"),
-            (Join-Path $env:ProgramFiles "Metal Developer Tools 6.2"),
-            (Join-Path ${env:ProgramFiles(x86)} "Metal Developer Tools")
-          ) | Where-Object { $_ -and (Test-Path $_) } | Select-Object -Unique
-          # Metal 6.x ships stable bin/metal.exe and bin/metallib.exe launchers;
-          # the actual versioned compiler binaries live below metal/<build>/bin.
-          $metalRoot = $metalRoots | Where-Object {
-            (Test-Path (Join-Path $_ "bin\metal.exe")) -and
-            (Test-Path (Join-Path $_ "bin\metallib.exe"))
-          } | Select-Object -First 1
-          if (-not $metalRoot) {
-            $found = foreach ($dir in $metalRoots) {
-              Get-ChildItem -LiteralPath $dir -Filter "metal.exe" -File -Recurse -ErrorAction SilentlyContinue |
-                Select-Object -ExpandProperty FullName
-            }
-            Write-Host "Metal installer search roots: $($metalRoots -join '; ')"
-            Write-Host "Discovered metal.exe paths: $($found -join '; ')"
-            throw "Metal installer completed but the expected bin\metal.exe and bin\metallib.exe launchers were not found."
-          }
-          Write-Host "Metal Developer Tools root: $metalRoot"
-          Get-ChildItem -LiteralPath (Join-Path $metalRoot "bin") -File | Select-Object Name,Length
-
-          $sdkOut = Join-Path $root "ios-sdk"
-          New-Item -ItemType Directory -Force -Path $sdkOut | Out-Null
-          Write-Host "Extracting the iPhoneOS SDK from Xcode 27.3. This streams the .xip and writes only the SDK."
-          python "$env:GITHUB_WORKSPACE\nxnative-windows\win\sdk\extract_xip.py" "$xip" "$sdkOut"
-          if ($LASTEXITCODE -ne 0) { throw "Xcode 27.3 .xip SDK extraction failed." }
-          $sdk = Get-ChildItem -LiteralPath $sdkOut -Directory | Where-Object {
-            $_.Name -like "iPhoneOS*.sdk" -and
-            ((Test-Path (Join-Path $_.FullName "SDKSettings.plist")) -or (Test-Path (Join-Path $_.FullName "SDKSettings.json")))
-          } | Select-Object -First 1
-          if (-not $sdk) { throw "Xcode 27.3 archive was processed but no valid iPhoneOS*.sdk was produced." }
-
+          $zip = Join-Path $env:RUNNER_TEMP "nxnative-windows-toolchain.zip"
+          Invoke-WebRequest -Uri $env:TOOLCHAIN_URL -OutFile $zip
+          $actual = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          $expected = $env:TOOLCHAIN_SHA256.Trim().ToLowerInvariant()
+          if ($actual -ne $expected) { throw "Toolchain ZIP SHA-256 mismatch: expected $expected, got $actual" }
+          $root = Join-Path $env:RUNNER_TEMP "nxnative-toolchain"
+          Expand-Archive -LiteralPath $zip -DestinationPath $root -Force
+          $metal = Get-ChildItem -LiteralPath $root -Directory -Recurse | Where-Object { $_.Name -eq "Metal Developer Tools" } | Select-Object -First 1
+          if (-not $metal) { $metal = Get-ChildItem -LiteralPath $root -Directory | Where-Object { Test-Path (Join-Path $_.FullName "ios") -or (Test-Path (Join-Path $_.FullName "bin\metal.exe")) } | Select-Object -First 1 }
+          $sdk = Get-ChildItem -LiteralPath $root -Directory -Recurse | Where-Object { $_.Name -like "iPhoneOS*.sdk" -and (Test-Path (Join-Path $_.FullName "SDKSettings.plist") -or Test-Path (Join-Path $_.FullName "SDKSettings.json")) } | Select-Object -First 1
+          $spirv = Get-ChildItem -LiteralPath $root -Filter "spirv-cross.exe" -File -Recurse | Select-Object -First 1
+          $zstd = Get-ChildItem -LiteralPath $root -Filter "zstd.exe" -File -Recurse | Select-Object -First 1
+          if (-not $metal -or -not $sdk -or -not $spirv -or -not $zstd) { throw "Toolchain ZIP must contain Metal Developer Tools, iPhoneOS*.sdk, spirv-cross.exe and zstd.exe." }
           $llvm = Join-Path $env:ProgramFiles "LLVM"
           $tc = @{
             llvm = $llvm
-            metal_tools = $metalRoot
+            metal_tools = $metal.FullName
             ios_sdk = $sdk.FullName
-            spirv_cross_dir = $env:NXW_SPIRV_CROSS_DIR
-            zstd_dir = $env:NXW_ZSTD_DIR
+            spirv_cross_dir = $spirv.DirectoryName
+            zstd_dir = $zstd.DirectoryName
             std_font = "$env:WINDIR\Fonts\arial.ttf"
             ios_deployment = "26.0"
             metal_ios_target = "18.0"
@@ -225,11 +144,11 @@ jobs:
           } | ConvertTo-Json
           $tc | Set-Content -LiteralPath (Join-Path $env:GITHUB_WORKSPACE "nxnative-windows\win\toolchain.json") -Encoding utf8
           "NXW_LLVM=$llvm" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-          "NXW_METAL_TOOLS=$metalRoot" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "NXW_METAL_TOOLS=$($metal.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           "NXW_IOS_SDK=$($sdk.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-          "SPIRV_CROSS=$((Get-ChildItem -Path $env:NXW_SPIRV_CROSS_DIR -Filter 'spirv-cross.exe' -File | Select-Object -First 1).FullName)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-          "ZSTD=$((Get-ChildItem -Path $env:NXW_ZSTD_DIR -Filter 'zstd.exe' -File | Select-Object -First 1).FullName)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-          Write-Host "Metal Developer Tools 6.2 and the Xcode 27.3 iPhoneOS SDK are ready."
+          "SPIRV_CROSS=$($spirv.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "ZSTD=$($zstd.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          Write-Host "Toolchain bundle validated."
 
       - name: Validate Windows build toolchain
         working-directory: nxnative-windows
@@ -264,133 +183,37 @@ jobs:
           } finally { $output.Dispose() }
           $expectedBytes = ($parts | Measure-Object -Property size -Sum).Sum
           if ((Get-Item $archive).Length -ne $expectedBytes) { throw "Concatenated archive size does not match release asset sizes." }
-          $zstd = (Get-ChildItem -Path $env:NXW_ZSTD_DIR -Filter zstd.exe -File | Select-Object -First 1).FullName
+          $zstd = (Get-ChildItem -Path (Join-Path $env:RUNNER_TEMP "nxnative-toolchain") -Filter zstd.exe -File -Recurse | Select-Object -First 1).FullName
           $proc = Start-Process -FilePath $zstd -ArgumentList @("-d","-f",$archive,"-o","$archive.tar") -Wait -PassThru -NoNewWindow
           if ($proc.ExitCode -ne 0) { throw "zstd decompression failed." }
           tar.exe -xf "$archive.tar" -C $env:BUILD_ROOT
           if ($LASTEXITCODE -ne 0) { throw "Prepared game archive extraction failed." }
           $gameBuild = Join-Path $env:BUILD_ROOT "$($env:TITLE_ID)_build"
           $romfs = Join-Path $gameBuild "extract\$($env:PACKAGE_VERSION)\RomFS.img"
-          $main = Join-Path $gameBuild "extract\$($env:PACKAGE_VERSION)\ExeFS\main"
-          $npdm = Join-Path $gameBuild "extract\$($env:PACKAGE_VERSION)\ExeFS\main.npdm"
           if (-not (Test-Path $romfs) -or (Get-Item $romfs).Length -eq 0) { throw "Prepared build is missing $romfs." }
-          if (-not (Test-Path $main) -or -not (Test-Path $npdm)) { throw "Prepared build is missing ExeFS/main or ExeFS/main.npdm for $($env:PACKAGE_VERSION)." }
           "GAME_BUILD=$gameBuild" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-          Write-Host "Extracted game build validated and ready for direct IPA compilation: $gameBuild"
+          Write-Host "Prepared game tree restored: $gameBuild"
 
-      - name: Enable pre-extracted game build mode (no NSP or prod.keys)
-        working-directory: nxnative-windows
+      - name: Export matching RomFS and DLC IMG files
+        id: img
         shell: pwsh
         run: |
-          $helper = @'
-from pathlib import Path
-import os, re, sys
-
-def install(up):
-    root = Path(os.environ["NXW_PREEXTRACTED_DIR"]).resolve()
-    title = int(os.environ["TITLE_ID"], 16)
-    version = os.environ["PACKAGE_VERSION"]
-    expected = f"{title:016X}_build"
-    if root.name.upper() != expected.upper():
-        raise up.BuildError(f"expected extracted build folder {expected}, got {root.name}")
-
-    exroot = root / "extract"
-    game = exroot / version
-    exefs = game / "ExeFS"
-    required = [exefs / "main", exefs / "main.npdm", game / "control.nacp", game / "RomFS.img"]
-    missing = [str(p) for p in required if not p.is_file() or p.stat().st_size == 0]
-    if missing:
-        raise up.BuildError("prepared extraction is incomplete: " + ", ".join(missing))
-
-    # The prepared archive may not contain a hand-authored profile. In that case,
-    # generate the normal upstream provisional profile from the already-extracted
-    # ExeFS + RomFS image; this reads the files and does not need NSPs or prod.keys.
-    profile_root = root / "profile"
-    profile_dir = profile_root / f"{title:016X}"
-    if not (profile_dir / "game.tsv").is_file():
-        repo_root = Path(up.__file__).resolve().parents[1]
-        sys.path.insert(0, str(repo_root / "dm/games"))
-        sys.path.insert(0, str(repo_root / "dm/tools"))
-        import profile_guess
-        import nacp
-        up.pg = profile_guess
-        facts = profile_guess.facts_of(exefs, up.rfs.source(game))
-        app_name = nacp.name(game / "control.nacp") or f"{title:016X}"
-        display = nacp.version(game / "control.nacp") or "?"
-        up.write_profile(profile_dir, title, {
-            "F": facts,
-            "name": app_name,
-            "survey": "prepared extracted build in Ports",
-            "version": version,
-            "display": display,
-        })
-    if not (profile_dir / "game.tsv").is_file():
-        raise up.BuildError(f"could not create a game profile from the prepared extraction: {profile_dir}")
-
-    os.environ["DM_GAMES_DIR"] = str(profile_root)
-    os.environ["DM_GAMES_FIRST"] = "1"
-    up.say(f"using extracted build {version}; game profile: {profile_dir}")
-
-    sentinel = Path(os.environ.get("RUNNER_TEMP", str(root))) / "pre-extracted-no-keys"
-    sentinel.parent.mkdir(parents=True, exist_ok=True)
-    sentinel.write_text("unused sentinel; prepared extraction is already present", encoding="utf-8")
-    sys.argv[1:1] = ["-k", str(sentinel)]
-
-    def scan(_nsp_dir):
-        return title, {"base": root, "updates": [], "dlc": []}
-
-    def versions(_fam, _builds):
-        return {p.name: None for p in exroot.iterdir() if p.is_dir() and re.fullmatch(r"v[0-9]+", p.name)}
-
-    def pick(_fam, have, requested):
-        missing_versions = [v for v in requested if v not in have]
-        if missing_versions:
-            raise up.BuildError("prepared archive is missing version(s): " + ", ".join(missing_versions))
-        return {v: (root, None) for v in requested}
-
-    def extract(_nx, _keys, ex, ver, _base, _update, _cmp, _logs, _game):
-        d = ex / ver
-        required_files = [d / "ExeFS/main", d / "ExeFS/main.npdm", d / "control.nacp", d / "RomFS.img"]
-        absent = [str(p) for p in required_files if not p.is_file() or p.stat().st_size == 0]
-        if absent:
-            raise up.BuildError("prepared extraction is missing required files: " + ", ".join(absent))
-        up.say(f"reusing prepared extracted files at {d}")
-        return d
-
-    def aoc(_nx, _keys, _repo, work, _app, _fam, _logs):
-        d = work / "aoc"
-        return d if d.is_dir() and any(d.iterdir()) else None
-
-    up.scan_nsps = scan
-    up.decompress_nsz = lambda _d, _a, fam, _k, _e: fam
-    up.nsp_versions = versions
-    up.pick_nsps = pick
-    up.extract_bytes = lambda _p, _c: 0
-    up.extract = extract
-    up.extract_aoc = aoc
-    def no_profile_fallback(*_a, **_k):
-        raise up.BuildError(f"no game profile could be loaded or generated for {title:016X}; check the profile generation log above")
-    up.same_build = no_profile_fallback
-'@
-          [System.IO.File]::WriteAllText("win\pre_extracted.py", $helper, [System.Text.UTF8Encoding]::new($false))
-
-          $wrapper = "win\build_ipa_windows.py"
-          $source = Get-Content -LiteralPath $wrapper -Raw
-          $hook = "    sys.argv[0] = str(REPO / 'scripts/build_ipa_from_nsp.py')"
-          $inject = @'
-              if os.environ.get('NXW_PREEXTRACTED_DIR'):
-                  sys.path.insert(0, str(WIN))
-                  import pre_extracted
-                  pre_extracted.install(up)
-          '@
-          if (-not $source.Contains($hook)) { throw "Could not locate the Windows driver hook; refusing an unverified patch." }
-          if (-not $source.Contains("import pre_extracted")) {
-            $source = $source.Replace($hook, $inject + [Environment]::NewLine + $hook)
-            Set-Content -LiteralPath $wrapper -Value $source -NoNewline -Encoding utf8
+          $gameBuild = $env:GAME_BUILD
+          $romfs = Join-Path $gameBuild "extract\$($env:PACKAGE_VERSION)\RomFS.img"
+          $imgDir = Join-Path $env:OUT_DIR "IMG"
+          New-Item -ItemType Directory -Force -Path (Join-Path $imgDir "aoc") | Out-Null
+          Copy-Item -LiteralPath $romfs -Destination (Join-Path $imgDir "RomFS.img")
+          $aocDir = Join-Path $gameBuild "aoc"
+          if (Test-Path $aocDir) {
+            Get-ChildItem -LiteralPath $aocDir -Filter "*.img" -File | Copy-Item -Destination (Join-Path $imgDir "aoc")
           }
-          python -m py_compile win\pre_extracted.py win\build_ipa_windows.py
-          if ($LASTEXITCODE -ne 0) { throw "Pre-extracted adapter syntax check failed." }
-          Write-Host "Pre-extracted adapter installed and syntax-checked."
+          $files = Get-ChildItem -LiteralPath $imgDir -File -Recurse | Sort-Object FullName
+          $lines = foreach ($file in $files) {
+            $hash = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $($file.FullName.Substring($imgDir.Length + 1).Replace('\','/'))"
+          }
+          $lines | Set-Content -LiteralPath (Join-Path $imgDir "SHA256SUMS.txt") -Encoding ascii
+          Write-Host "Exported RomFS IMG and $(@($files | Where-Object { $_.Name -like '*.img' -and $_.Name -ne 'RomFS.img' }).Count) DLC IMG file(s)."
 
       - name: Compile IPA with Windows-native NXNative toolchain
         id: ipa
@@ -398,11 +221,19 @@ def install(up):
         shell: pwsh
         run: |
           $ipa = Join-Path $env:OUT_DIR "Guilty-Gear-Strive-USA.ipa"
-          $env:NXW_PREEXTRACTED_DIR = $env:GAME_BUILD
-          if (-not (Test-Path $env:NXW_PREEXTRACTED_DIR)) { throw "Prepared extracted game directory is missing: $env:NXW_PREEXTRACTED_DIR" }
-          python win\build_ipa_windows.py "$env:BUILD_ROOT" --package "$env:PACKAGE_VERSION" --platform ios --gpu none --allow-other-metal --romfs separate --keep-extracted --out "$ipa"
-          if ($LASTEXITCODE -ne 0) { throw "Windows IPA compilation from the prepared extraction failed. Check the Windows build log for the exact stage error." }
+          python win\build_ipa_windows.py "$env:GAME_BUILD" -k "$env:GAME_BUILD\prod.keys" --title-id "$env:TITLE_ID" --package "$env:PACKAGE_VERSION" --platform ios --gpu none --allow-other-metal --romfs separate --keep-extracted --out "$ipa"
+          if ($LASTEXITCODE -ne 0) { throw "Windows IPA compilation failed. Check the Windows build log for the unsupported game stage or toolchain error." }
           if (-not (Test-Path $ipa) -or (Get-Item $ipa).Length -eq 0) { throw "IPA compiler exited without producing a non-empty IPA." }
+
+      - name: Upload IMG artifact (even if IPA compilation fails)
+        if: always() && steps.img.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: guilty-gear-strive-usa-img
+          path: D:\\nxnative-output\\IMG\\
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 90
 
       - name: Upload IPA artifact
         if: always() && steps.ipa.outcome == 'success'
