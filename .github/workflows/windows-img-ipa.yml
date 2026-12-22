@@ -61,6 +61,56 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Checkout fork shader readers
+        uses: actions/checkout@v4
+        with:
+          repository: WavyKisuke/nxnative-nobc
+          ref: windows-img-ipa
+          path: nxnative-shader-fix
+          persist-credentials: false
+
+      - name: Install fork Unreal Pak v9 and inline shader readers
+        shell: pwsh
+        run: |
+          $src = Join-Path $env:GITHUB_WORKSPACE "nxnative-shader-fix"
+          $dst = Join-Path $env:GITHUB_WORKSPACE "nxnative-windows"
+          $files = @(
+            "dm/gfx/tools/uepak.py",
+            "dm/gfx/tools/shader_split.py",
+            "dm/gfx/tools/shader_binary.py",
+            "dm/gfx/tools/visual_concepts.py",
+            "dm/gfx/tools/halley_pack.py",
+            "dm/gfx/tools/diesel_bundle.py",
+            "dm/gfx/tools/vfs3.py",
+            "dm/tools/decomp.py",
+            "dm/tools/romfs.py"
+          )
+          foreach ($relative in $files) {
+            $from = Join-Path $src $relative
+            $to = Join-Path $dst $relative
+            if (-not (Test-Path -LiteralPath $from -PathType Leaf)) {
+              throw "Fork shader dependency is missing: $relative"
+            }
+            New-Item -ItemType Directory -Force -Path (Split-Path -Parent $to) | Out-Null
+            Copy-Item -LiteralPath $from -Destination $to -Force
+            Write-Host "Installed fork reader: $relative"
+          }
+          $compile = @(
+            "dm/gfx/tools/uepak.py",
+            "dm/gfx/tools/shader_split.py",
+            "dm/gfx/tools/shader_binary.py",
+            "dm/gfx/tools/visual_concepts.py",
+            "dm/gfx/tools/halley_pack.py",
+            "dm/gfx/tools/diesel_bundle.py",
+            "dm/gfx/tools/vfs3.py",
+            "dm/tools/decomp.py",
+            "dm/tools/romfs.py"
+          ) | ForEach-Object { Join-Path $dst $_ }
+          python -m py_compile $compile
+          if ($LASTEXITCODE -ne 0) { throw "Fork shader reader syntax check failed." }
+          Write-Host "Installed and syntax-checked the fork's UE Pak v9 / inline LSLG shader readers."
+
+
       - name: Apply pre-extracted build support overlay
         shell: pwsh
         run: |
