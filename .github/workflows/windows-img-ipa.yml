@@ -308,10 +308,12 @@ def install(up):
     profile_root = root / "profile"
     profile_dir = profile_root / f"{title:016X}"
     if not (profile_dir / "game.tsv").is_file():
-        sys.path.insert(0, str(up.REPO / "dm/games"))
-        sys.path.insert(0, str(up.REPO / "dm/tools"))
+        repo_root = Path(up.__file__).resolve().parents[1]
+        sys.path.insert(0, str(repo_root / "dm/games"))
+        sys.path.insert(0, str(repo_root / "dm/tools"))
         import profile_guess
         import nacp
+        up.pg = profile_guess
         facts = profile_guess.facts_of(exefs, up.rfs.source(game))
         app_name = nacp.name(game / "control.nacp") or f"{title:016X}"
         display = nacp.version(game / "control.nacp") or "?"
