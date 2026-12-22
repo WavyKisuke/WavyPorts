@@ -276,12 +276,22 @@ jobs:
         id: ipa
         working-directory: nxnative-windows
         shell: pwsh
+        env:
+          PROD_KEYS: ${{ secrets.PROD_KEYS }}
         run: |
+          if ([string]::IsNullOrWhiteSpace($env:PROD_KEYS)) {
+            throw "Missing PROD_KEYS repository secret. The Linux preparation workflow uses this same secret; add it to this repository before compiling."
+          }
+          $keysFile = Join-Path $env:RUNNER_TEMP "prod.keys"
+          [System.IO.File]::WriteAllText($keysFile, $env:PROD_KEYS, [System.Text.UTF8Encoding]::new($false))
+          if (-not (Test-Path -LiteralPath $keysFile -PathType Leaf) -or (Get-Item $keysFile).Length -eq 0) {
+            throw "prod.keys was not written to the runner temp directory."
+          }
           $ipa = Join-Path $env:OUT_DIR "Guilty-Gear-Strive-USA.ipa"
           # Do not activate the old pre-extracted adapter: it disabled the upstream survey/profile fallback.
           Remove-Item Env:NXW_PREEXTRACTED_DIR -ErrorAction SilentlyContinue
           $profileFile = Join-Path $env:PROFILE_ROOT "$($env:TITLE_ID)\game.tsv"
-          python win\build_ipa_windows.py "$env:GAME_BUILD" --package "$env:PACKAGE_VERSION" --profile-out "$env:PROFILE_ROOT" --platform ios --gpu none --allow-other-metal --romfs separate --keep-extracted --out "$ipa"
+          python win\build_ipa_windows.py "$env:GAME_BUILD" -k "$keysFile" --package "$env:PACKAGE_VERSION" --profile-out "$env:PROFILE_ROOT" --platform ios --gpu none --allow-other-metal --romfs separate --keep-extracted --out "$ipa"
           $buildExit = $LASTEXITCODE
           if ($buildExit -ne 0) { throw "Windows IPA compilation failed (exit $buildExit). The original pipeline error is above; inspect its survey/profile messages before any post-build checks." }
           if (-not (Test-Path -LiteralPath $profileFile -PathType Leaf)) {
