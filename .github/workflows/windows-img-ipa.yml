@@ -227,6 +227,13 @@ jobs:
           python -c "import sys; sys.path.insert(0, 'nxnative-windows/dm/tools'); from Crypto.Cipher import AES; from aes import decrypt; key=bytes(range(16)); plain=bytes(range(16)); iv=bytes(range(16,32)); assert decrypt(key, AES.new(key, AES.MODE_ECB).encrypt(plain)) == plain; assert decrypt(key, AES.new(key, AES.MODE_CBC, iv).encrypt(plain), iv) == plain; print('Windows AES ECB/CBC self-test passed.')"
           if ($LASTEXITCODE -ne 0) { throw "Windows AES dependency or ECB/CBC self-test failed." }
 
+      - name: Run UE Pak v11 shader regression tests
+        working-directory: nxnative-windows
+        shell: pwsh
+        run: |
+          python -m unittest dm/tools/tests/test_uepak_v11.py -v
+          if ($LASTEXITCODE -ne 0) { throw "UE Pak v11 inline shader regression tests failed." }
+
       - name: Download, verify and install Apple toolchain from Ports/Tools
         shell: pwsh
         run: |
