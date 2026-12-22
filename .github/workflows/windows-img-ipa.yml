@@ -276,7 +276,7 @@ jobs:
           if (-not (Test-Path $inputStage)) { throw "This prepared release contains only the extracted build, not the original NSP/XCI packages. Rerun the Linux preparation workflow after updating its package-staging step." }
           $packages = @(Get-ChildItem -LiteralPath $inputStage -File | Where-Object { $_.Extension.ToLowerInvariant() -in @(".nsp",".nsz",".xci",".xcz") })
           if (-not ($packages | Where-Object { $_.Name.StartsWith("Base_") })) { throw "Prepared release is missing its staged base NSP/XCI package." }
-          foreach ($package in $packages) { Copy-Item -LiteralPath $package.FullName -Destination $gameBuild -Force }
+          foreach ($package in $packages) { Copy-Item -LiteralPath $package.FullName -Destination $env:BUILD_ROOT -Force }
           Write-Host "Restored $($packages.Count) source game/update/DLC package(s) beside the cached build."
           "GAME_BUILD=$gameBuild" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           Write-Host "Prepared game tree restored: $gameBuild"
@@ -302,7 +302,7 @@ jobs:
         shell: pwsh
         run: |
           $ipa = Join-Path $env:OUT_DIR "Guilty-Gear-Strive-USA.ipa"
-          python win\build_ipa_windows.py "$env:GAME_BUILD" -k "$env:GAME_BUILD\prod.keys" --package "$env:PACKAGE_VERSION" --platform ios --gpu none --allow-other-metal --romfs separate --keep-extracted --out "$ipa"
+          python win\build_ipa_windows.py "$env:BUILD_ROOT" -k "$env:GAME_BUILD\prod.keys" --package "$env:PACKAGE_VERSION" --platform ios --gpu none --allow-other-metal --romfs separate --keep-extracted --out "$ipa"
           if ($LASTEXITCODE -ne 0) { throw "Windows IPA compilation failed. Check the Windows build log for the unsupported game stage or toolchain error." }
           if (-not (Test-Path $ipa) -or (Get-Item $ipa).Length -eq 0) { throw "IPA compiler exited without producing a non-empty IPA." }
 
