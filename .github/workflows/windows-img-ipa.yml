@@ -1,4 +1,4 @@
-name: NXNative Windows IMG + IPA Builder
+name: NXNative Windows IPA Builder
 
 on:
   workflow_dispatch:
@@ -28,7 +28,7 @@ concurrency:
 
 jobs:
   build:
-    name: Windows — prepare IMG and compile IPA
+    name: Windows — compile IPA using prepared game files
     runs-on: windows-latest
     timeout-minutes: 360
     env:
@@ -234,27 +234,6 @@ jobs:
           "GAME_BUILD=$gameBuild" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           Write-Host "Prepared game tree restored: $gameBuild"
 
-      - name: Export matching RomFS and DLC IMG files
-        id: img
-        shell: pwsh
-        run: |
-          $gameBuild = $env:GAME_BUILD
-          $romfs = Join-Path $gameBuild "extract\$($env:PACKAGE_VERSION)\RomFS.img"
-          $imgDir = Join-Path $env:OUT_DIR "IMG"
-          New-Item -ItemType Directory -Force -Path (Join-Path $imgDir "aoc") | Out-Null
-          Copy-Item -LiteralPath $romfs -Destination (Join-Path $imgDir "RomFS.img")
-          $aocDir = Join-Path $gameBuild "aoc"
-          if (Test-Path $aocDir) {
-            Get-ChildItem -LiteralPath $aocDir -Filter "*.img" -File | Copy-Item -Destination (Join-Path $imgDir "aoc")
-          }
-          $files = Get-ChildItem -LiteralPath $imgDir -File -Recurse | Sort-Object FullName
-          $lines = foreach ($file in $files) {
-            $hash = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
-            "$hash  $($file.FullName.Substring($imgDir.Length + 1).Replace('\','/'))"
-          }
-          $lines | Set-Content -LiteralPath (Join-Path $imgDir "SHA256SUMS.txt") -Encoding ascii
-          Write-Host "Exported RomFS IMG and $(@($files | Where-Object { $_.Name -like '*.img' -and $_.Name -ne 'RomFS.img' }).Count) DLC IMG file(s)."
-
       - name: Validate prepared extraction and profile destination
         shell: pwsh
         run: |
@@ -284,22 +263,12 @@ jobs:
           $profileFile = Join-Path $env:PROFILE_ROOT "$($env:TITLE_ID)\game.tsv"
           python win\build_ipa_windows.py "$env:GAME_BUILD" --title-id "$env:TITLE_ID" --package "$env:PACKAGE_VERSION" --profile-out "$env:PROFILE_ROOT" --platform ios --gpu none --allow-other-metal --romfs separate --keep-extracted --out "$ipa"
           $buildExit = $LASTEXITCODE
+          if ($buildExit -ne 0) { throw "Windows IPA compilation failed (exit $buildExit). The original pipeline error is above; inspect its survey/profile messages before any post-build checks." }
           if (-not (Test-Path -LiteralPath $profileFile -PathType Leaf)) {
-            throw "The upstream build did not create the expected build-local profile at $profileFile. Check survey/profile logs; no registered profile fallback should be bypassed."
+            throw "IPA command returned success but did not create the expected build-local profile at $profileFile."
           }
           Write-Host "Prepared-extraction profile is present: $profileFile"
-          if ($buildExit -ne 0) { throw "Windows IPA compilation failed after profile preparation (exit $buildExit). Check the Windows build log for the next failing stage." }
           if (-not (Test-Path $ipa) -or (Get-Item $ipa).Length -eq 0) { throw "IPA compiler exited without producing a non-empty IPA." }
-
-      - name: Upload IMG artifact (even if IPA compilation fails)
-        if: always() && steps.img.outcome == 'success'
-        uses: actions/upload-artifact@v4
-        with:
-          name: guilty-gear-strive-usa-img
-          path: D:\\nxnative-output\\IMG\\
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 90
 
       - name: Upload IPA artifact
         if: always() && steps.ipa.outcome == 'success'
