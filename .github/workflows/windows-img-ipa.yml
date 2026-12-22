@@ -281,7 +281,7 @@ jobs:
           # Do not activate the old pre-extracted adapter: it disabled the upstream survey/profile fallback.
           Remove-Item Env:NXW_PREEXTRACTED_DIR -ErrorAction SilentlyContinue
           $profileFile = Join-Path $env:PROFILE_ROOT "$($env:TITLE_ID)\game.tsv"
-          python win\build_ipa_windows.py "$env:GAME_BUILD" --title-id "$env:TITLE_ID" --package "$env:PACKAGE_VERSION" --profile-out "$env:PROFILE_ROOT" --platform ios --gpu none --allow-other-metal --romfs separate --keep-extracted --out "$ipa"
+          python win\build_ipa_windows.py "$env:GAME_BUILD" --package "$env:PACKAGE_VERSION" --profile-out "$env:PROFILE_ROOT" --platform ios --gpu none --allow-other-metal --romfs separate --keep-extracted --out "$ipa"
           $buildExit = $LASTEXITCODE
           if ($buildExit -ne 0) { throw "Windows IPA compilation failed (exit $buildExit). The original pipeline error is above; inspect its survey/profile messages before any post-build checks." }
           if (-not (Test-Path -LiteralPath $profileFile -PathType Leaf)) {
