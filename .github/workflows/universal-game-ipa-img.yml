@@ -460,8 +460,31 @@ jobs:
           for p in (v/"ExeFS"/"main",v/"ExeFS"/"main.npdm",v/"RomFS.img"):
               if not p.is_file() or not p.stat().st_size: raise SystemExit(f"Prepared build missing: {p}")
           aoc=list((b/"aoc").glob("*.img")) if (b/"aoc").is_dir() else []
-          if any(p.stat().st_size<=399 for p in aoc): raise SystemExit("Prepared DLC contains an empty/placeholder AOC image.")
-          print(f"Received and validated {b.name}; {len(aoc)} DLC image(s).")
+          import struct
+          for p in aoc:
+              try:
+                  with p.open("rb") as image:
+                      header=image.read(32)
+                      if len(header)!=32: raise ValueError("truncated header")
+                      magic,index_off,index_size,count=struct.unpack("<8sQQQ",header)
+                      size=p.stat().st_size
+                      if magic!=b"DMROMFS1": raise ValueError(f"bad magic {magic!r}")
+                      if count<1 or index_size<count*24: raise ValueError("invalid entry/index count")
+                      if index_off<32 or index_off+index_size!=size: raise ValueError("index is outside the image")
+                      image.seek(index_off)
+                      index=image.read(index_size)
+                      if len(index)!=index_size: raise ValueError("truncated index")
+                      names=index[count*24:]
+                      for n in range(count):
+                          start,length,name_off,name_len,kind,flags=struct.unpack_from("<QQIHBB",index,n*24)
+                          if name_off+name_len>len(names): raise ValueError(f"entry {n}: name outside pool")
+                          if kind not in (0,1) or flags not in (0,1): raise ValueError(f"entry {n}: invalid type/flags")
+                          if kind==0 and (start>count or length>count-start): raise ValueError(f"entry {n}: invalid directory range")
+                          if kind==1 and (start>index_off or length>index_off-start): raise ValueError(f"entry {n}: file data outside image")
+                      if struct.unpack_from("<QQIHBB",index,0)[4]!=0: raise ValueError("root entry is not a directory")
+              except (OSError,ValueError,struct.error) as e:
+                  raise SystemExit(f"Prepared DLC image is invalid: {p.name}: {e}")
+          print(f"Received and validated {b.name}; {len(aoc)} structurally valid DLC image(s).")
           PY
           echo "BUILD_DIR=$RUNNER_TEMP/${TITLE_ID}_build" >> "$GITHUB_ENV"
           df -h "$RUNNER_TEMP"
