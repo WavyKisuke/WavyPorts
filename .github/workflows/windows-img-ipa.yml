@@ -84,7 +84,8 @@ jobs:
             "dm/gfx/tools/vfs3.py",
             "dm/tools/decomp.py",
             "dm/tools/romfs.py",
-            "dm/tools/tests/test_uepak_v11.py"
+            "dm/tools/tests/test_uepak_v11.py",
+            "dm/tools/tests/test_uepak_key.py"
           )
           foreach ($relative in $files) {
             $from = Join-Path $src $relative
@@ -106,7 +107,8 @@ jobs:
             "dm/gfx/tools/vfs3.py",
             "dm/tools/decomp.py",
             "dm/tools/romfs.py",
-            "dm/tools/tests/test_uepak_v11.py"
+            "dm/tools/tests/test_uepak_v11.py",
+            "dm/tools/tests/test_uepak_key.py"
           ) | ForEach-Object { Join-Path $dst $_ }
           python -m py_compile $compile
           if ($LASTEXITCODE -ne 0) { throw "Fork shader reader syntax check failed." }
@@ -233,7 +235,7 @@ jobs:
         working-directory: nxnative-windows
         shell: pwsh
         run: |
-          python -m unittest dm/tools/tests/test_uepak_v11.py -v
+          python -m unittest discover -s dm/tools/tests -t dm/tools/tests -p "test_uepak_v11.py" -v
           if ($LASTEXITCODE -ne 0) { throw "UE Pak v11 inline shader regression tests failed." }
 
       - name: Download, verify and install Apple toolchain from Ports/Tools
