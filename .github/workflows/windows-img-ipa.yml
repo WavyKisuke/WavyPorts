@@ -303,7 +303,13 @@ jobs:
         shell: pwsh
         env:
           PROD_KEYS: ${{ secrets.PROD_KEYS }}
+          PYTHONIOENCODING: utf-8
+          PYTHONUTF8: "1"
         run: |
+          # The upstream progress reporter prints Unicode check/cross symbols; force UTF-8 on Windows runners.
+          [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+          $env:PYTHONIOENCODING = "utf-8"
+          $env:PYTHONUTF8 = "1"
           if ([string]::IsNullOrWhiteSpace($env:PROD_KEYS)) {
             throw "Missing PROD_KEYS repository secret. The Linux preparation workflow uses this same secret; add it to this repository before compiling."
           }
