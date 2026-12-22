@@ -73,8 +73,8 @@ jobs:
       - name: Validate required secrets
         shell: pwsh
         env:
-          TOOLCHAIN_URL: ${{ secrets.WINDOWS_TOOLCHAIN_URL }}
-          TOOLCHAIN_SHA256: ${{ secrets.WINDOWS_TOOLCHAIN_SHA256 }}
+          TOOLCHAIN_URL: ${{ secrets.WINDOWS_TOOLCHAIN_URL || vars.WINDOWS_TOOLCHAIN_URL }}
+          TOOLCHAIN_SHA256: ${{ secrets.WINDOWS_TOOLCHAIN_SHA256 || vars.WINDOWS_TOOLCHAIN_SHA256 }}
         run: |
           if ([string]::IsNullOrWhiteSpace($env:GH_TOKEN)) {
             throw "Missing HINOKAMI_STORAGE_TOKEN. It must have read access to WavyKisuke/Ports."
@@ -114,8 +114,8 @@ jobs:
       - name: Download and verify Windows Apple toolchain bundle
         shell: pwsh
         env:
-          TOOLCHAIN_URL: ${{ secrets.WINDOWS_TOOLCHAIN_URL }}
-          TOOLCHAIN_SHA256: ${{ secrets.WINDOWS_TOOLCHAIN_SHA256 }}
+          TOOLCHAIN_URL: ${{ secrets.WINDOWS_TOOLCHAIN_URL || vars.WINDOWS_TOOLCHAIN_URL }}
+          TOOLCHAIN_SHA256: ${{ secrets.WINDOWS_TOOLCHAIN_SHA256 || vars.WINDOWS_TOOLCHAIN_SHA256 }}
         run: |
           $zip = Join-Path $env:RUNNER_TEMP "nxnative-windows-toolchain.zip"
           Invoke-WebRequest -Uri $env:TOOLCHAIN_URL -OutFile $zip
