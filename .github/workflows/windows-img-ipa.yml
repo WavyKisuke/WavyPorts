@@ -190,7 +190,10 @@ jobs:
           Write-Host "Extracting the iPhoneOS SDK from Xcode 27.3. This streams the .xip and writes only the SDK."
           python "$env:GITHUB_WORKSPACE\nxnative-windows\win\sdk\extract_xip.py" "$xip" "$sdkOut"
           if ($LASTEXITCODE -ne 0) { throw "Xcode 27.3 .xip SDK extraction failed." }
-          $sdk = Get-ChildItem -LiteralPath $sdkOut -Directory | Where-Object { $_.Name -like "iPhoneOS*.sdk" -and (Test-Path (Join-Path $_.FullName "SDKSettings.plist") -or Test-Path (Join-Path $_.FullName "SDKSettings.json")) } | Select-Object -First 1
+          $sdk = Get-ChildItem -LiteralPath $sdkOut -Directory | Where-Object {
+            $_.Name -like "iPhoneOS*.sdk" -and
+            ((Test-Path (Join-Path $_.FullName "SDKSettings.plist")) -or (Test-Path (Join-Path $_.FullName "SDKSettings.json")))
+          } | Select-Object -First 1
           if (-not $sdk) { throw "Xcode 27.3 archive was processed but no valid iPhoneOS*.sdk was produced." }
 
           $llvm = Join-Path $env:ProgramFiles "LLVM"
