@@ -48,6 +48,21 @@ jobs:
           path: nxnative-windows
           persist-credentials: false
 
+      - name: Use portable ARM64 compiler target
+        working-directory: nxnative-windows
+        shell: pwsh
+        run: |
+          $source = "win\\build_app.py"
+          $text = Get-Content -LiteralPath $source -Raw
+          $unsupported = "'-mcpu=apple-a18', "
+          if (-not $text.Contains($unsupported)) {
+            throw "Expected apple-a18 CPU flag was not found in win/build_app.py; refusing an unverified patch."
+          }
+          $text = $text.Replace($unsupported, "")
+          if ($text.Contains("apple-a18")) { throw "Unsupported apple-a18 target remains after patch." }
+          Set-Content -LiteralPath $source -Value $text -NoNewline -Encoding utf8
+          Write-Host "Removed the unsupported apple-a18 tuning flag; compile remains arm64-apple-ios and uses the portable ARM64 target."
+
       - name: Free runner disk space and preflight
         shell: pwsh
         run: |
