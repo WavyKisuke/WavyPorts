@@ -112,7 +112,7 @@ injection = r'''
         print(f'[NXNative overlay] Using prepared extraction {_pre_dir}; package scan and base extraction are bypassed.')
 '''
 source = source.replace(marker, injection + "\n" + marker)
-target.write_text(source, encoding="utf-8", newline="\\n")
+target.write_text(source, encoding="utf-8")
 
 # The upstream UE decode stage is selected from the survey's generic Unreal-pak
 # count. For a pak that has inline shaders but no shared .ushaderbytecode archive,
@@ -134,6 +134,6 @@ if build_source.count(old_decode_error) != 1:
     raise SystemExit("Upstream UE decode error block changed; refusing to patch an unverified build script.")
 build_source = build_source.replace(old_decode_error, new_decode_error)
 compile(build_source, str(build_script), "exec")
-build_script.write_text(build_source, encoding="utf-8", newline="\\n")
+build_script.write_text(build_source, encoding="utf-8")
 print(f"Applied inline Unreal shader fallback to {build_script}")
 print(f"Applied pre-extracted support overlay to {target}")
