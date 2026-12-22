@@ -83,7 +83,8 @@ jobs:
             "dm/gfx/tools/diesel_bundle.py",
             "dm/gfx/tools/vfs3.py",
             "dm/tools/decomp.py",
-            "dm/tools/romfs.py"
+            "dm/tools/romfs.py",
+            "dm/tools/tests/test_uepak_v11.py"
           )
           foreach ($relative in $files) {
             $from = Join-Path $src $relative
@@ -104,7 +105,8 @@ jobs:
             "dm/gfx/tools/diesel_bundle.py",
             "dm/gfx/tools/vfs3.py",
             "dm/tools/decomp.py",
-            "dm/tools/romfs.py"
+            "dm/tools/romfs.py",
+            "dm/tools/tests/test_uepak_v11.py"
           ) | ForEach-Object { Join-Path $dst $_ }
           python -m py_compile $compile
           if ($LASTEXITCODE -ne 0) { throw "Fork shader reader syntax check failed." }
