@@ -112,5 +112,28 @@ injection = r'''
         print(f'[NXNative overlay] Using prepared extraction {_pre_dir}; package scan and base extraction are bypassed.')
 '''
 source = source.replace(marker, injection + "\n" + marker)
-target.write_text(source, encoding="utf-8", newline="\n")
+target.write_text(source, encoding="utf-8", newline="\\n")
+
+# The upstream UE decode stage is selected from the survey's generic Unreal-pak
+# count. For a pak that has inline shaders but no shared .ushaderbytecode archive,
+# uepak.job() correctly returns an empty archive list; that is not a build error.
+# Confirm the inline pak path and let shader_split.py scan those packages later.
+build_script = target.parent.parent / "scripts" / "build_ipa_from_nsp.py"
+if not build_script.is_file():
+    raise SystemExit(f"Upstream IPA build script is missing: {build_script}")
+build_source = build_script.read_text(encoding="utf-8")
+old_decode_error = "        if not listing: raise BuildError(f'the RomFS has Unreal paks, but none under {rfs.source(d)} holds a shader code archive: where the shaders are has to be found first')"
+new_decode_error = """        if not listing:
+            inline_paks = uepak.unreal_paks(str(rfs.source(d)), inline=True, mains=[str(d / 'ExeFS/main')])
+            if inline_paks:
+                say(f'{v}: no shared shader archives; {len(inline_paks)} pak(s) contain inline Unreal shaders, which the shader split will scan directly')
+                continue
+            raise BuildError(f'the RomFS has Unreal paks, but none under {rfs.source(d)} holds a shader code archive or a recognized inline shader source')
+"""
+if build_source.count(old_decode_error) != 1:
+    raise SystemExit("Upstream UE decode error block changed; refusing to patch an unverified build script.")
+build_source = build_source.replace(old_decode_error, new_decode_error)
+compile(build_source, str(build_script), "exec")
+build_script.write_text(build_source, encoding="utf-8", newline="\\n")
+print(f"Applied inline Unreal shader fallback to {build_script}")
 print(f"Applied pre-extracted support overlay to {target}")
