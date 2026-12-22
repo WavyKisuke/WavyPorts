@@ -492,7 +492,7 @@ jobs:
           inp=dst/f"{tid}_input"
           packages=sorted(p for p in inp.iterdir() if p.is_file() and p.suffix.lower() in (".nsp",".nsz",".xci",".xcz")) if inp.is_dir() else []
           if not any(p.name.startswith("Base_") for p in packages): raise SystemExit("Prepared release has no staged base NSP/XCI; regenerate it with the updated Linux preparation workflow.")
-          for p in packages: shutil.copy2(p,b/p.name)
+          for p in packages: shutil.copy2(p,dst/p.name)
           print(f"Restored {len(packages)} source game/update/DLC package(s) beside the cached build.")
           aoc=list((b/"aoc").glob("*.img")) if (b/"aoc").is_dir() else []
           import struct
@@ -534,7 +534,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/output"
-          "$PYTHON_BIN" scripts/build_ipa_from_nsp.py "$BUILD_DIR" --title-id "$TITLE_ID" --package "$PACKAGE_VERSION" --platform ios --gpu none --allow-other-metal --romfs separate --keep-extracted --out "$RUNNER_TEMP/output/Universal-Game.ipa" --progress lines
+          "$PYTHON_BIN" scripts/build_ipa_from_nsp.py "$RUNNER_TEMP" --package "$PACKAGE_VERSION" --platform ios --gpu none --allow-other-metal --romfs separate --keep-extracted --out "$RUNNER_TEMP/output/Universal-Game.ipa" --progress lines
       - name: Check disk space before saving shader cache
         id: cache-space
         if: ${{ always() && inputs.output_mode != 'img-only' }}
