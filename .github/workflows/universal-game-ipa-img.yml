@@ -324,11 +324,41 @@ jobs:
           BUILD="/mnt/work/${TITLE_ID}_build"
           test -s "$BUILD/extract/$PACKAGE_VERSION/RomFS.img"
           test -s "$BUILD/extract/$PACKAGE_VERSION/ExeFS/main"
+          # Keep the original packages beside the prepared build: build_ipa_from_nsp.py
+          # scans the input folder for NSP/XCI files before it can reuse the cached extract/.
+          INPUT_STAGE="/mnt/work/${TITLE_ID}_input"
+          rm -rf "$INPUT_STAGE"
+          mkdir -p "$INPUT_STAGE"
+          python3 - "$RUNNER_TEMP/input/packages" "$RUNNER_TEMP/input/dlc-packages" "$INPUT_STAGE" "$TITLE_ID" "$PACKAGE_VERSION" <<'PY'
+          import pathlib, shutil, sys
+          packages, dlc, out = map(pathlib.Path, sys.argv[1:4])
+          tid, version = sys.argv[4], sys.argv[5]
+          files = []
+          for root in (packages, dlc):
+              if root.is_dir():
+                  files.extend(p for p in root.iterdir() if p.is_file() and p.suffix.lower() in (".nsp",".nsz",".xci",".xcz"))
+          if not files:
+              raise SystemExit("No original NSP/NSZ/XCI packages remain to include in the prepared release.")
+          base = next((p for p in files if p.name.startswith("base.")), None)
+          if base is None:
+              raise SystemExit("Prepared release is missing the staged base game package.")
+          update = next((p for p in files if p.name.startswith("update.")), None)
+          def copy(src, name):
+              shutil.copy2(src, out / name)
+          copy(base, f"Base_[{tid}].{base.suffix.lstrip('.')}")
+          if update:
+              update_tid = f"{int(tid,16)+0x800:016X}"
+              copy(update, f"Update_[{update_tid}][{version}].{update.suffix.lstrip('.')}")
+          for p in files:
+              if p.parent == dlc:
+                  copy(p, p.name)
+          print(f"Staged {1 + bool(update) + sum(p.parent == dlc for p in files)} original game/update/DLC package(s).")
+          PY
           rm -rf "$RUNNER_TEMP/input"
           test -n "$GH_TOKEN" || { echo "::error::Missing HINOKAMI_STORAGE_TOKEN for private Ports repository."; exit 1; }
           TAG="universal-game-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           ARCHIVE="$RUNNER_TEMP/Universal-Game-build.tar.zst"
-          tar -C /mnt/work -cf - "${TITLE_ID}_build" | zstd -T0 -3 -o "$ARCHIVE"
+          tar -C /mnt/work -cf - "${TITLE_ID}_build" "${TITLE_ID}_input" | zstd -T0 -3 -o "$ARCHIVE"
           split -b 1800m "$ARCHIVE" "$RUNNER_TEMP/Universal-Game-build.tar.zst.part-"
           gh release create "$TAG" "$RUNNER_TEMP"/Universal-Game-build.tar.zst.part-* --repo WavyKisuke/Ports --title "Universal prepared game $TITLE_ID $PACKAGE_VERSION" --notes "Linux-prepared game data. Title ID=$TITLE_ID; version=$PACKAGE_VERSION; run=$GITHUB_RUN_ID."
           echo "storage_tag=$TAG" >> "$GITHUB_OUTPUT"
@@ -459,6 +489,11 @@ jobs:
           b=dst/f"{tid}_build"; v=b/"extract"/ver
           for p in (v/"ExeFS"/"main",v/"ExeFS"/"main.npdm",v/"RomFS.img"):
               if not p.is_file() or not p.stat().st_size: raise SystemExit(f"Prepared build missing: {p}")
+          inp=dst/f"{tid}_input"
+          packages=sorted(p for p in inp.iterdir() if p.is_file() and p.suffix.lower() in (".nsp",".nsz",".xci",".xcz")) if inp.is_dir() else []
+          if not any(p.name.startswith("Base_") for p in packages): raise SystemExit("Prepared release has no staged base NSP/XCI; regenerate it with the updated Linux preparation workflow.")
+          for p in packages: shutil.copy2(p,b/p.name)
+          print(f"Restored {len(packages)} source game/update/DLC package(s) beside the cached build.")
           aoc=list((b/"aoc").glob("*.img")) if (b/"aoc").is_dir() else []
           import struct
           for p in aoc:
