@@ -52,7 +52,7 @@ jobs:
         working-directory: nxnative-windows
         shell: pwsh
         run: |
-          $source = "win\\build_app.py"
+          $source = "win/build_app.py"
           $text = Get-Content -LiteralPath $source -Raw
           $unsupported = "'-mcpu=apple-a18', "
           if (-not $text.Contains($unsupported)) {
