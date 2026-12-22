@@ -9,11 +9,11 @@ on:
         default: prepare
         options: [prepare, reuse]
       output_mode:
-        description: "Build IPA and matching IMG, or IMG only"
+        description: "Prepare release only, build IPA and matching IMG, or IMG only"
         type: choice
         required: true
         default: ipa-and-img
-        options: [ipa-and-img, img-only]
+        options: [prepare-only, ipa-and-img, img-only]
       base_part1_url:
         description: "USA base RAR volume 1 direct URL"
         type: string
@@ -363,7 +363,7 @@ jobs:
           gh release create "$TAG" "$RUNNER_TEMP"/Universal-Game-build.tar.zst.part-* --repo WavyKisuke/Ports --title "Universal prepared game $TITLE_ID $PACKAGE_VERSION" --notes "Linux-prepared game data. Title ID=$TITLE_ID; version=$PACKAGE_VERSION; run=$GITHUB_RUN_ID."
           echo "storage_tag=$TAG" >> "$GITHUB_OUTPUT"
   build:
-    if: ${{ always() && !cancelled() && (needs.prepare.result == 'success' || needs.prepare.result == 'skipped') }}
+    if: ${{ always() && !cancelled() && inputs.output_mode != 'prepare-only' && (needs.prepare.result == 'success' || needs.prepare.result == 'skipped') }}
     name: macOS — receive Linux build, compile Metal shaders and package IPA/IMG
     needs: prepare
     runs-on: xcode-27
