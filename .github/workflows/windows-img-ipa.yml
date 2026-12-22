@@ -302,7 +302,7 @@ jobs:
         shell: pwsh
         run: |
           $ipa = Join-Path $env:OUT_DIR "Guilty-Gear-Strive-USA.ipa"
-          python win\build_ipa_windows.py "$env:GAME_BUILD" -k "$env:GAME_BUILD\prod.keys" --title-id "$env:TITLE_ID" --package "$env:PACKAGE_VERSION" --platform ios --gpu none --allow-other-metal --romfs separate --keep-extracted --out "$ipa"
+          python win\build_ipa_windows.py "$env:GAME_BUILD" -k "$env:GAME_BUILD\prod.keys" --package "$env:PACKAGE_VERSION" --platform ios --gpu none --allow-other-metal --romfs separate --keep-extracted --out "$ipa"
           if ($LASTEXITCODE -ne 0) { throw "Windows IPA compilation failed. Check the Windows build log for the unsupported game stage or toolchain error." }
           if (-not (Test-Path $ipa) -or (Get-Item $ipa).Length -eq 0) { throw "IPA compiler exited without producing a non-empty IPA." }
 
