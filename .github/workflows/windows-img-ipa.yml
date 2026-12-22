@@ -249,10 +249,15 @@ jobs:
           tar.exe -xf "$archive.tar" -C $env:BUILD_ROOT
           if ($LASTEXITCODE -ne 0) { throw "Prepared game archive extraction failed." }
           $gameBuild = Join-Path $env:BUILD_ROOT "$($env:TITLE_ID)_build"
+          $gameInput = Join-Path $env:BUILD_ROOT "$($env:TITLE_ID)_input"
           $romfs = Join-Path $gameBuild "extract\$($env:PACKAGE_VERSION)\RomFS.img"
           if (-not (Test-Path $romfs) -or (Get-Item $romfs).Length -eq 0) { throw "Prepared build is missing $romfs." }
+          $basePackages = @(Get-ChildItem -LiteralPath $gameInput -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -like "Base_*" -and $_.Extension.ToLowerInvariant() -in @(".nsp",".nsz",".xci",".xcz") })
+          if ($basePackages.Count -eq 0) { throw "Prepared release is missing the staged original base NSP/XCI in $gameInput." }
           "GAME_BUILD=$gameBuild" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-          Write-Host "Prepared game tree restored: $gameBuild"
+          "GAME_INPUT=$gameInput" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          Write-Host "Prepared extracted game tree restored: $gameBuild"
+          Write-Host "Original package metadata input restored: $gameInput"
 
       - name: Validate prepared extraction and profile destination
         shell: pwsh
@@ -291,7 +296,7 @@ jobs:
           # Do not activate the old pre-extracted adapter: it disabled the upstream survey/profile fallback.
           Remove-Item Env:NXW_PREEXTRACTED_DIR -ErrorAction SilentlyContinue
           $profileFile = Join-Path $env:PROFILE_ROOT "$($env:TITLE_ID)\game.tsv"
-          python win\build_ipa_windows.py "$env:GAME_BUILD" -k "$keysFile" --package "$env:PACKAGE_VERSION" --profile-out "$env:PROFILE_ROOT" --platform ios --gpu none --allow-other-metal --romfs separate --keep-extracted --out "$ipa"
+          python win\build_ipa_windows.py "$env:GAME_INPUT" -k "$keysFile" --package "$env:PACKAGE_VERSION" --profile-out "$env:PROFILE_ROOT" --platform ios --gpu none --allow-other-metal --romfs separate --keep-extracted --out "$ipa"
           $buildExit = $LASTEXITCODE
           if ($buildExit -ne 0) { throw "Windows IPA compilation failed (exit $buildExit). The original pipeline error is above; inspect its survey/profile messages before any post-build checks." }
           if (-not (Test-Path -LiteralPath $profileFile -PathType Leaf)) {
