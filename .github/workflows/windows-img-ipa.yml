@@ -282,26 +282,13 @@ jobs:
         id: ipa
         working-directory: nxnative-windows
         shell: pwsh
-        env:
-          PROD_KEYS: ${{ secrets.PROD_KEYS }}
         run: |
           $ipa = Join-Path $env:OUT_DIR "Guilty-Gear-Strive-USA.ipa"
-          $keyFile = Join-Path $env:RUNNER_TEMP "prod.keys"
-          if ([string]::IsNullOrWhiteSpace($env:PROD_KEYS)) {
-            throw "Missing PROD_KEYS GitHub Actions secret. Add the existing prod.keys contents as the PROD_KEYS repository secret."
-          }
-          try {
-            [System.IO.File]::WriteAllText($keyFile, $env:PROD_KEYS, [System.Text.UTF8Encoding]::new($false))
-            if (-not (Test-Path $keyFile) -or (Get-Item $keyFile).Length -eq 0) {
-              throw "The PROD_KEYS secret did not produce a non-empty key file."
-            }
-            python win\build_ipa_windows.py "$env:GAME_BUILD" -k "$keyFile" --package "$env:PACKAGE_VERSION" --platform ios --gpu none --allow-other-metal --romfs separate --keep-extracted --out "$ipa"
-            if ($LASTEXITCODE -ne 0) { throw "Windows IPA compilation failed. Check the Windows build log for the unsupported game stage or toolchain error." }
-            if (-not (Test-Path $ipa) -or (Get-Item $ipa).Length -eq 0) { throw "IPA compiler exited without producing a non-empty IPA." }
-          }
-          finally {
-            if (Test-Path $keyFile) { Remove-Item -LiteralPath $keyFile -Force }
-          }
+          $env:NXW_PREEXTRACTED_DIR = $env:GAME_BUILD
+          if (-not (Test-Path $env:NXW_PREEXTRACTED_DIR)) { throw "Prepared extracted game directory is missing: $env:NXW_PREEXTRACTED_DIR" }
+          python win\build_ipa_windows.py "$env:BUILD_ROOT" --package "$env:PACKAGE_VERSION" --platform ios --gpu none --allow-other-metal --romfs separate --keep-extracted --out "$ipa"
+          if ($LASTEXITCODE -ne 0) { throw "Windows IPA compilation from the prepared extraction failed. Check the Windows build log for the exact stage error." }
+          if (-not (Test-Path $ipa) -or (Get-Item $ipa).Length -eq 0) { throw "IPA compiler exited without producing a non-empty IPA." }
 
       - name: Upload IPA artifact
         if: always() && steps.ipa.outcome == 'success'
