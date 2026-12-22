@@ -122,15 +122,6 @@ jobs:
           python -m py_compile $compile
           if ($LASTEXITCODE -ne 0) { throw "Fork shader reader syntax check failed." }
           Write-Host "Installed and syntax-checked the fork's UE Pak v9 / inline LSLG shader readers."
-          Push-Location $dst
-          try {
-            python -c "import sys; sys.path.insert(0, 'dm/tools'); import native_c; assert native_c.command() is None; print('Windows native Yaz0 helper is importable; pure-Python decoder fallback is selected.')"
-            if ($LASTEXITCODE -ne 0) { throw "Windows native Yaz0 helper import/fallback check failed." }
-            python -c "import sys; sys.path.insert(0, 'dm/gfx/tools'); sys.path.insert(0, 'dm/tools'); import idtech_res, uepak, shader_split; assert callable(uepak.inline_shaders); assert callable(shader_split.ue_legacy_jobs); assert callable(shader_split.ue_inline_shaders); print('Windows shader scanner imports passed: ID Tech RES + Unreal inline package scanners.')"
-            if ($LASTEXITCODE -ne 0) { throw "Windows shader scanner dependency/import check failed." }
-          } finally {
-            Pop-Location
-          }
           $aesSource = Join-Path $env:GITHUB_WORKSPACE "nxnative-overlay\\win\\patches\\aes_windows.py"
           $aesTarget = Join-Path $dst "dm\\tools\\aes.py"
           if (-not (Test-Path -LiteralPath $aesSource -PathType Leaf)) {
@@ -141,6 +132,15 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Windows AES helper failed Python syntax validation." }
           Write-Host "Installed Windows-compatible AES ECB/CBC helper for the Unreal Pak reader."
 
+          Push-Location $dst
+          try {
+            python -c "import sys; sys.path.insert(0, 'dm/tools'); import native_c; assert native_c.command() is None; print('Windows native Yaz0 helper is importable; pure-Python decoder fallback is selected.')"
+            if ($LASTEXITCODE -ne 0) { throw "Windows native Yaz0 helper import/fallback check failed." }
+            python -c "import sys; sys.path.insert(0, 'dm/gfx/tools'); sys.path.insert(0, 'dm/tools'); import idtech_res, uepak, shader_split; assert callable(uepak.inline_shaders); assert callable(shader_split.ue_legacy_jobs); assert callable(shader_split.ue_inline_shaders); print('Windows shader scanner imports passed: ID Tech RES + Unreal inline package scanners.')"
+            if ($LASTEXITCODE -ne 0) { throw "Windows shader scanner dependency/import check failed." }
+          } finally {
+            Pop-Location
+          }
           # The provisional profile guess does not know this game's inline UE shader layout.
           # Install the researched title profile into the actual NXNativeWindows checkout.
           $profile = Join-Path $env:GITHUB_WORKSPACE "nxnative-overlay\dm\games\0100AB401F136000\game.tsv"
