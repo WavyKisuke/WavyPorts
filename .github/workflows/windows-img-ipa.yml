@@ -70,18 +70,14 @@ jobs:
           Write-Host ("Free bytes before downloads: {0:N0}" -f $free)
           if ($free -lt 50GB) { throw "At least 50 GiB free space is required for the Xcode SDK extraction, prepared game and IPA build." }
 
-      - name: Validate access and Apple toolchain package
+      - name: Validate Ports access
         shell: pwsh
-        env:
-          APPLE_TOOLS_URL: ${{ secrets.WINDOWS_TOOLCHAIN_URL || vars.WINDOWS_TOOLCHAIN_URL }}
-          APPLE_TOOLS_SHA256: ${{ secrets.WINDOWS_TOOLCHAIN_SHA256 || vars.WINDOWS_TOOLCHAIN_SHA256 }}
         run: |
           if ([string]::IsNullOrWhiteSpace($env:GH_TOKEN)) {
             throw "Missing HINOKAMI_STORAGE_TOKEN. It must have read access to WavyKisuke/Ports."
           }
-          if ([string]::IsNullOrWhiteSpace($env:APPLE_TOOLS_URL) -or [string]::IsNullOrWhiteSpace($env:APPLE_TOOLS_SHA256)) {
-            throw "The workflow installs public dependencies and extracts the iPhoneOS SDK automatically. Set WINDOWS_TOOLCHAIN_URL and WINDOWS_TOOLCHAIN_SHA256 to an Apple-sourced ZIP containing the Metal Developer Tools for Windows folder and the original Xcode_27.1.xip archive."
-          }
+          gh release view Tools --repo WavyKisuke/Ports --json tagName,assets | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "Cannot access the Apple toolchain release Ports/Tools with HINOKAMI_STORAGE_TOKEN." }
 
       - name: Install Python, .NET 10 and LLVM
         uses: actions/setup-python@v5
@@ -135,39 +131,53 @@ jobs:
           python -m pip install --disable-pip-version-check --no-cache-dir --upgrade pip
           python -m pip install --disable-pip-version-check --no-cache-dir lz4 "capstone>=5,<6" fonttools pillow "backports.zstd; python_version < '3.14'"
 
-      - name: Download, verify and extract Apple toolchain
+      - name: Download, verify and install Apple toolchain from Ports/Tools
         shell: pwsh
-        env:
-          APPLE_TOOLS_URL: ${{ secrets.WINDOWS_TOOLCHAIN_URL || vars.WINDOWS_TOOLCHAIN_URL }}
-          APPLE_TOOLS_SHA256: ${{ secrets.WINDOWS_TOOLCHAIN_SHA256 || vars.WINDOWS_TOOLCHAIN_SHA256 }}
         run: |
-          # Keep the large Xcode archive and extracted SDK on D:, not the small C: runner temp drive.
+          # Download the exact, SHA-256-pinned assets from the private Ports release.
+          # Keep the Xcode archive and extracted SDK on D:, not the small C: runner temp drive.
           $root = Join-Path $env:BUILD_ROOT "apple-toolchain"
           New-Item -ItemType Directory -Force -Path $root | Out-Null
-          $zip = Join-Path $root "nxnative-apple-components.zip"
-          Invoke-WebRequest -Uri $env:APPLE_TOOLS_URL -OutFile $zip
-          $actual = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
-          $expected = $env:APPLE_TOOLS_SHA256.Trim().ToLowerInvariant()
-          if ($actual -ne $expected) { throw "Apple toolchain ZIP SHA-256 mismatch: expected $expected, got $actual" }
-          $unpacked = Join-Path $root "package"
-          Expand-Archive -LiteralPath $zip -DestinationPath $unpacked -Force
-          Remove-Item -LiteralPath $zip -Force
-          $metal = Get-ChildItem -LiteralPath $unpacked -Directory -Recurse | Where-Object { $_.Name -eq "Metal Developer Tools" } | Select-Object -First 1
-          if (-not $metal) { $metal = Get-ChildItem -LiteralPath $unpacked -Directory -Recurse | Where-Object { (Test-Path (Join-Path $_.FullName "ios")) -or (Test-Path (Join-Path $_.FullName "bin\metal.exe")) } | Select-Object -First 1 }
-          $xips = @(Get-ChildItem -LiteralPath $unpacked -Filter "Xcode_27.1*.xip" -File -Recurse)
-          if (-not $metal) { throw "Apple package is missing the Metal Developer Tools for Windows folder." }
-          if ($xips.Count -ne 1) { throw "Apple package must contain exactly one original Xcode_27.1.xip archive; found $($xips.Count)." }
+          gh release download Tools --repo WavyKisuke/Ports --pattern "Metal_Developer_Tools6.2Windows.exe" --dir $root
+          if ($LASTEXITCODE -ne 0) { throw "Could not download Metal Developer Tools from Ports/Tools." }
+          gh release download Tools --repo WavyKisuke/Ports --pattern "Xcode_27.3.xip" --dir $root
+          if ($LASTEXITCODE -ne 0) { throw "Could not download Xcode 27.3 from Ports/Tools." }
+
+          $metalInstaller = Join-Path $root "Metal_Developer_Tools6.2Windows.exe"
+          $xip = Join-Path $root "Xcode_27.3.xip"
+          $expected = @{
+            "Metal_Developer_Tools6.2Windows.exe" = "f6f24c4b1fecd69f9495d302837b0edc55b2c4a209ba072e53dd9b5d00c6327e"
+            "Xcode_27.3.xip" = "7307a3ab8971f034b243b66acec488dfa7d783c64338aed7f85bbd4236ee93b0"
+          }
+          foreach ($file in @($metalInstaller,$xip)) {
+            $actual = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant()
+            $want = $expected[(Split-Path $file -Leaf)]
+            if ($actual -ne $want) { throw "SHA-256 mismatch for $file; expected $want, got $actual." }
+          }
+
+          $metalInstallRoot = Join-Path $root "metal-install"
+          New-Item -ItemType Directory -Force -Path $metalInstallRoot | Out-Null
+          $install = Start-Process -FilePath $metalInstaller -ArgumentList @("/S", "/D=$metalInstallRoot") -Wait -PassThru -NoNewWindow
+          if ($install.ExitCode -ne 0) { throw "Metal Developer Tools installer exited with code $($install.ExitCode)." }
+          $metalExe = Get-ChildItem -LiteralPath $metalInstallRoot -Filter "metal.exe" -File -Recurse | Select-Object -First 1
+          $metallibExe = Get-ChildItem -LiteralPath $metalInstallRoot -Filter "metallib.exe" -File -Recurse | Select-Object -First 1
+          if (-not $metalExe -or -not $metallibExe) { throw "Metal installer completed but metal.exe or metallib.exe was not found." }
+          if ($metalExe.DirectoryName -ne $metallibExe.DirectoryName) { throw "metal.exe and metallib.exe were installed in different directories." }
+          # NXNativeWindows 6.x uses one versioned bin folder with target triples.
+          $metalRoot = Split-Path $metalExe.DirectoryName -Parent
+
           $sdkOut = Join-Path $root "ios-sdk"
           New-Item -ItemType Directory -Force -Path $sdkOut | Out-Null
-          Write-Host "Extracting only the iPhoneOS SDK from $($xips[0].FullName). This streams the Xcode archive and may take several minutes."
-          python "$env:GITHUB_WORKSPACE\nxnative-windows\win\sdk\extract_xip.py" "$($xips[0].FullName)" "$sdkOut"
-          if ($LASTEXITCODE -ne 0) { throw "Xcode .xip SDK extraction failed." }
+          Write-Host "Extracting the iPhoneOS SDK from Xcode 27.3. This streams the .xip and writes only the SDK."
+          python "$env:GITHUB_WORKSPACE\nxnative-windows\win\sdk\extract_xip.py" "$xip" "$sdkOut"
+          if ($LASTEXITCODE -ne 0) { throw "Xcode 27.3 .xip SDK extraction failed." }
           $sdk = Get-ChildItem -LiteralPath $sdkOut -Directory | Where-Object { $_.Name -like "iPhoneOS*.sdk" -and (Test-Path (Join-Path $_.FullName "SDKSettings.plist") -or Test-Path (Join-Path $_.FullName "SDKSettings.json")) } | Select-Object -First 1
-          if (-not $sdk) { throw "Xcode archive was processed but no valid iPhoneOS*.sdk was produced." }
+          if (-not $sdk) { throw "Xcode 27.3 archive was processed but no valid iPhoneOS*.sdk was produced." }
+
           $llvm = Join-Path $env:ProgramFiles "LLVM"
           $tc = @{
             llvm = $llvm
-            metal_tools = $metal.FullName
+            metal_tools = $metalRoot
             ios_sdk = $sdk.FullName
             spirv_cross_dir = $env:NXW_SPIRV_CROSS_DIR
             zstd_dir = $env:NXW_ZSTD_DIR
@@ -178,11 +188,11 @@ jobs:
           } | ConvertTo-Json
           $tc | Set-Content -LiteralPath (Join-Path $env:GITHUB_WORKSPACE "nxnative-windows\win\toolchain.json") -Encoding utf8
           "NXW_LLVM=$llvm" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-          "NXW_METAL_TOOLS=$($metal.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "NXW_METAL_TOOLS=$metalRoot" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           "NXW_IOS_SDK=$($sdk.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           "SPIRV_CROSS=$((Get-ChildItem -Path $env:NXW_SPIRV_CROSS_DIR -Filter 'spirv-cross.exe' -File | Select-Object -First 1).FullName)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           "ZSTD=$((Get-ChildItem -Path $env:NXW_ZSTD_DIR -Filter 'zstd.exe' -File | Select-Object -First 1).FullName)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-          Write-Host "Apple Metal tools and extracted iPhoneOS SDK are ready."
+          Write-Host "Metal Developer Tools 6.2 and the Xcode 27.3 iPhoneOS SDK are ready."
 
       - name: Validate Windows build toolchain
         working-directory: nxnative-windows
@@ -217,7 +227,7 @@ jobs:
           } finally { $output.Dispose() }
           $expectedBytes = ($parts | Measure-Object -Property size -Sum).Sum
           if ((Get-Item $archive).Length -ne $expectedBytes) { throw "Concatenated archive size does not match release asset sizes." }
-          $zstd = (Get-ChildItem -Path (Join-Path $env:RUNNER_TEMP "nxnative-toolchain") -Filter zstd.exe -File -Recurse | Select-Object -First 1).FullName
+          $zstd = (Get-ChildItem -Path $env:NXW_ZSTD_DIR -Filter zstd.exe -File | Select-Object -First 1).FullName
           $proc = Start-Process -FilePath $zstd -ArgumentList @("-d","-f",$archive,"-o","$archive.tar") -Wait -PassThru -NoNewWindow
           if ($proc.ExitCode -ne 0) { throw "zstd decompression failed." }
           tar.exe -xf "$archive.tar" -C $env:BUILD_ROOT
