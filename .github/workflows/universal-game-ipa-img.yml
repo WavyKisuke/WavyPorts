@@ -29,6 +29,11 @@ on:
         type: string
         required: true
         default: 'https://e10.megaupdownup.org/70a35db8fbe69bb200f4fae77c7c393a/Guilty_Gear_-Strive-_Nintendo_Switch_Edition_[0100AB401F136000][v0][US](Dumped).xci.part3.rar?download_token=84b7ff00cb659bfaeb5f158a6f2df590c1bb3e1d87f178db12e10aef1f91e432'
+      base_package_url:
+        description: "Direct base NSP/NSZ URL (used by game-specific universal workflow branches)"
+        type: string
+        required: false
+        default: "https://ts.buzzheavier.com/d/x16wy1gqn8co?v=dj0FTh0TvpeJGSFFB1vW8tD5-tS09O0FceVtgaE4oWHWV9nekcDtPkOBLMOsx8-aOh98-rSiQwgmO_s83DyioiYoGf-wYUlEtjItyfNbutawVkbqbv9StDFatNmX908dus1YyLTKRtDSyQVWww6k3pPme3cFarIrfPLRS2459cW_dLluEMN-kUbeVjVG3hJa3EYJBVQr09Okti-WqH7m-YaywO7lwzxRt6TTS672YGfsMYXwb2VZdBaTxEjhWhur3zNxQYRrndy_i1qYoiLM1CPWD8dl5CFNMDc_GabqiA7u8fEEqyFCvL9_9n8n78RiHZfXApvPpFhW4Q4byxJBto3jAJ_YfaWXCOh6YrU4EjG-2FEx2_Hi4u9l1_JJuGmWvN_e0U6hoKDBidEJuQ"
       update_url:
         description: "Optional update NSP/NSZ or ZIP URL"
         type: string
