@@ -1,0 +1,252 @@
+name: NXNative Windows IMG + IPA Builder
+
+on:
+  workflow_dispatch:
+    inputs:
+      prepared_build_tag:
+        description: "Prepared game release in WavyKisuke/Ports"
+        required: true
+        default: "universal-game-50936440830-1"
+        type: string
+      title_id:
+        description: "Game title ID"
+        required: true
+        default: "0100AB401F136000"
+        type: string
+      package_version:
+        description: "Prepared package version"
+        required: true
+        default: "v524288"
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nxnative-windows-img-ipa
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Windows — prepare IMG and compile IPA
+    runs-on: windows-latest
+    timeout-minutes: 360
+    env:
+      GH_TOKEN: ${{ secrets.HINOKAMI_STORAGE_TOKEN }}
+      PREPARED_TAG: ${{ inputs.prepared_build_tag }}
+      TITLE_ID: ${{ inputs.title_id }}
+      PACKAGE_VERSION: ${{ inputs.package_version }}
+      BUILD_ROOT: D:\\nxnative-build
+      OUT_DIR: D:\\nxnative-output
+
+    steps:
+      - name: Checkout NXNativeWindows build implementation
+        uses: actions/checkout@v4
+        with:
+          repository: zenvyzenshiro/NXNativeWindows
+          ref: main
+          path: nxnative-windows
+          persist-credentials: false
+
+      - name: Free runner disk space and preflight
+        shell: pwsh
+        run: |
+          Get-PSDrive -PSProvider FileSystem
+          # Remove expendable preinstalled SDKs/caches only; keep Windows and the active runner tools.
+          $remove = @(
+            "$env:ProgramFiles\Android",
+            "$env:LOCALAPPDATA\Android\Sdk",
+            "$env:LOCALAPPDATA\NuGet\v3-cache",
+            "$env:LOCALAPPDATA\pip\Cache",
+            "$env:USERPROFILE\.gradle\caches",
+            "$env:RUNNER_TEMP\_github_workflow"
+          )
+          foreach ($p in $remove) {
+            if (Test-Path $p) { Remove-Item -LiteralPath $p -Recurse -Force -ErrorAction SilentlyContinue }
+          }
+          New-Item -ItemType Directory -Force -Path $env:BUILD_ROOT,$env:OUT_DIR | Out-Null
+          $free = (Get-PSDrive D -ErrorAction SilentlyContinue).Free
+          if (-not $free) { $free = (Get-PSDrive C).Free }
+          Write-Host ("Free bytes before downloads: {0:N0}" -f $free)
+          if ($free -lt 35GB) { throw "At least 35 GiB free space is required for the prepared game, extraction and IPA build." }
+
+      - name: Validate required secrets
+        shell: pwsh
+        env:
+          TOOLCHAIN_URL: ${{ secrets.WINDOWS_TOOLCHAIN_URL }}
+          TOOLCHAIN_SHA256: ${{ secrets.WINDOWS_TOOLCHAIN_SHA256 }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:GH_TOKEN)) {
+            throw "Missing HINOKAMI_STORAGE_TOKEN. It must have read access to WavyKisuke/Ports."
+          }
+          if ([string]::IsNullOrWhiteSpace($env:TOOLCHAIN_URL)) {
+            throw "Missing WINDOWS_TOOLCHAIN_URL. Add a private HTTPS ZIP containing the licensed Metal Developer Tools for Windows, iPhoneOS.sdk, spirv-cross.exe and zstd.exe."
+          }
+          if ([string]::IsNullOrWhiteSpace($env:TOOLCHAIN_SHA256)) {
+            throw "Missing WINDOWS_TOOLCHAIN_SHA256. Set the SHA-256 of the toolchain ZIP."
+          }
+
+      - name: Install Python, .NET 10 and LLVM
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install .NET SDK 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Install LLVM
+        shell: pwsh
+        run: |
+          choco install llvm -y --no-progress
+          $llvm = Join-Path $env:ProgramFiles "LLVM\bin"
+          if (-not (Test-Path (Join-Path $llvm "clang.exe"))) { throw "LLVM clang.exe was not installed." }
+          if (-not (Test-Path (Join-Path $llvm "ld64.lld.exe"))) { throw "LLVM ld64.lld.exe was not installed." }
+          "$llvm" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Install Python dependencies
+        shell: pwsh
+        run: |
+          python -m pip install --disable-pip-version-check --no-cache-dir --upgrade pip
+          python -m pip install --disable-pip-version-check --no-cache-dir lz4 "capstone>=5,<6" fonttools pillow "backports.zstd; python_version < '3.14'"
+
+      - name: Download and verify Windows Apple toolchain bundle
+        shell: pwsh
+        env:
+          TOOLCHAIN_URL: ${{ secrets.WINDOWS_TOOLCHAIN_URL }}
+          TOOLCHAIN_SHA256: ${{ secrets.WINDOWS_TOOLCHAIN_SHA256 }}
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP "nxnative-windows-toolchain.zip"
+          Invoke-WebRequest -Uri $env:TOOLCHAIN_URL -OutFile $zip
+          $actual = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          $expected = $env:TOOLCHAIN_SHA256.Trim().ToLowerInvariant()
+          if ($actual -ne $expected) { throw "Toolchain ZIP SHA-256 mismatch: expected $expected, got $actual" }
+          $root = Join-Path $env:RUNNER_TEMP "nxnative-toolchain"
+          Expand-Archive -LiteralPath $zip -DestinationPath $root -Force
+          $metal = Get-ChildItem -LiteralPath $root -Directory -Recurse | Where-Object { $_.Name -eq "Metal Developer Tools" } | Select-Object -First 1
+          if (-not $metal) { $metal = Get-ChildItem -LiteralPath $root -Directory | Where-Object { Test-Path (Join-Path $_.FullName "ios") -or (Test-Path (Join-Path $_.FullName "bin\metal.exe")) } | Select-Object -First 1 }
+          $sdk = Get-ChildItem -LiteralPath $root -Directory -Recurse | Where-Object { $_.Name -like "iPhoneOS*.sdk" -and (Test-Path (Join-Path $_.FullName "SDKSettings.plist") -or Test-Path (Join-Path $_.FullName "SDKSettings.json")) } | Select-Object -First 1
+          $spirv = Get-ChildItem -LiteralPath $root -Filter "spirv-cross.exe" -File -Recurse | Select-Object -First 1
+          $zstd = Get-ChildItem -LiteralPath $root -Filter "zstd.exe" -File -Recurse | Select-Object -First 1
+          if (-not $metal -or -not $sdk -or -not $spirv -or -not $zstd) { throw "Toolchain ZIP must contain Metal Developer Tools, iPhoneOS*.sdk, spirv-cross.exe and zstd.exe." }
+          $llvm = Join-Path $env:ProgramFiles "LLVM"
+          $tc = @{
+            llvm = $llvm
+            metal_tools = $metal.FullName
+            ios_sdk = $sdk.FullName
+            spirv_cross_dir = $spirv.DirectoryName
+            zstd_dir = $zstd.DirectoryName
+            std_font = "$env:WINDIR\Fonts\arial.ttf"
+            ios_deployment = "26.0"
+            metal_ios_target = "18.0"
+            bundle_prefix = "org.nxnativewindows"
+          } | ConvertTo-Json
+          $tc | Set-Content -LiteralPath (Join-Path $env:GITHUB_WORKSPACE "nxnative-windows\win\toolchain.json") -Encoding utf8
+          "NXW_LLVM=$llvm" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "NXW_METAL_TOOLS=$($metal.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "NXW_IOS_SDK=$($sdk.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "SPIRV_CROSS=$($spirv.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "ZSTD=$($zstd.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          Write-Host "Toolchain bundle validated."
+
+      - name: Validate Windows build toolchain
+        working-directory: nxnative-windows
+        shell: pwsh
+        run: |
+          python win\doctor.py
+          if ($LASTEXITCODE -ne 0) { throw "Windows toolchain preflight failed." }
+          python win\compile_check.py
+          if ($LASTEXITCODE -ne 0) { throw "Windows native compile check failed." }
+
+      - name: Download prepared game build from Ports
+        shell: pwsh
+        run: |
+          $release = gh release view $env:PREPARED_TAG --repo WavyKisuke/Ports --json assets,tagName
+          if ($LASTEXITCODE -ne 0) { throw "Could not read prepared release $env:PREPARED_TAG." }
+          $meta = $release | ConvertFrom-Json
+          $parts = @($meta.assets | Where-Object { $_.name -like "Universal-Game-build.tar.zst.part-*" } | Sort-Object name)
+          if ($parts.Count -eq 0) { throw "Prepared release has no Universal-Game-build archive parts." }
+          $partDir = Join-Path $env:RUNNER_TEMP "prepared-parts"
+          New-Item -ItemType Directory -Force -Path $partDir | Out-Null
+          gh release download $env:PREPARED_TAG --repo WavyKisuke/Ports --pattern "Universal-Game-build.tar.zst.part-*" --dir $partDir
+          if ($LASTEXITCODE -ne 0) { throw "Could not download prepared game archive parts." }
+          $archive = Join-Path $env:RUNNER_TEMP "prepared-game.tar.zst"
+          $output = [System.IO.File]::Open($archive,[System.IO.FileMode]::Create,[System.IO.FileAccess]::Write)
+          try {
+            foreach ($part in $parts) {
+              $file = Join-Path $partDir $part.name
+              if (-not (Test-Path $file)) { throw "Missing archive part $($part.name)." }
+              $input = [System.IO.File]::OpenRead($file)
+              try { $input.CopyTo($output) } finally { $input.Dispose() }
+            }
+          } finally { $output.Dispose() }
+          $expectedBytes = ($parts | Measure-Object -Property size -Sum).Sum
+          if ((Get-Item $archive).Length -ne $expectedBytes) { throw "Concatenated archive size does not match release asset sizes." }
+          $zstd = (Get-ChildItem -Path (Join-Path $env:RUNNER_TEMP "nxnative-toolchain") -Filter zstd.exe -File -Recurse | Select-Object -First 1).FullName
+          $proc = Start-Process -FilePath $zstd -ArgumentList @("-d","-f",$archive,"-o","$archive.tar") -Wait -PassThru -NoNewWindow
+          if ($proc.ExitCode -ne 0) { throw "zstd decompression failed." }
+          tar.exe -xf "$archive.tar" -C $env:BUILD_ROOT
+          if ($LASTEXITCODE -ne 0) { throw "Prepared game archive extraction failed." }
+          $gameBuild = Join-Path $env:BUILD_ROOT "$($env:TITLE_ID)_build"
+          $romfs = Join-Path $gameBuild "extract\$($env:PACKAGE_VERSION)\RomFS.img"
+          if (-not (Test-Path $romfs) -or (Get-Item $romfs).Length -eq 0) { throw "Prepared build is missing $romfs." }
+          "GAME_BUILD=$gameBuild" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          Write-Host "Prepared game tree restored: $gameBuild"
+
+      - name: Export matching RomFS and DLC IMG files
+        id: img
+        shell: pwsh
+        run: |
+          $gameBuild = $env:GAME_BUILD
+          $romfs = Join-Path $gameBuild "extract\$($env:PACKAGE_VERSION)\RomFS.img"
+          $imgDir = Join-Path $env:OUT_DIR "IMG"
+          New-Item -ItemType Directory -Force -Path (Join-Path $imgDir "aoc") | Out-Null
+          Copy-Item -LiteralPath $romfs -Destination (Join-Path $imgDir "RomFS.img")
+          $aocDir = Join-Path $gameBuild "aoc"
+          if (Test-Path $aocDir) {
+            Get-ChildItem -LiteralPath $aocDir -Filter "*.img" -File | Copy-Item -Destination (Join-Path $imgDir "aoc")
+          }
+          $files = Get-ChildItem -LiteralPath $imgDir -File -Recurse | Sort-Object FullName
+          $lines = foreach ($file in $files) {
+            $hash = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $($file.FullName.Substring($imgDir.Length + 1).Replace('\','/'))"
+          }
+          $lines | Set-Content -LiteralPath (Join-Path $imgDir "SHA256SUMS.txt") -Encoding ascii
+          Write-Host "Exported RomFS IMG and $(@($files | Where-Object { $_.Name -like '*.img' -and $_.Name -ne 'RomFS.img' }).Count) DLC IMG file(s)."
+
+      - name: Compile IPA with Windows-native NXNative toolchain
+        id: ipa
+        working-directory: nxnative-windows
+        shell: pwsh
+        run: |
+          $ipa = Join-Path $env:OUT_DIR "Guilty-Gear-Strive-USA.ipa"
+          python win\build_ipa_windows.py "$env:GAME_BUILD" -k "$env:GAME_BUILD\prod.keys" --title-id "$env:TITLE_ID" --package "$env:PACKAGE_VERSION" --platform ios --gpu none --allow-other-metal --romfs separate --keep-extracted --out "$ipa"
+          if ($LASTEXITCODE -ne 0) { throw "Windows IPA compilation failed. Check the Windows build log for the unsupported game stage or toolchain error." }
+          if (-not (Test-Path $ipa) -or (Get-Item $ipa).Length -eq 0) { throw "IPA compiler exited without producing a non-empty IPA." }
+
+      - name: Upload IMG artifact (even if IPA compilation fails)
+        if: always() && steps.img.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: guilty-gear-strive-usa-img
+          path: D:\\nxnative-output\\IMG\\
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 90
+
+      - name: Upload IPA artifact
+        if: always() && steps.ipa.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: guilty-gear-strive-usa-ipa
+          path: D:\\nxnative-output\\Guilty-Gear-Strive-USA.ipa
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 90
+
+      - name: Final disk report
+        if: always()
+        shell: pwsh
+        run: |
+          Get-PSDrive -PSProvider FileSystem
