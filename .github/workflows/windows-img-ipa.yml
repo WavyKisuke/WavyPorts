@@ -120,8 +120,20 @@ jobs:
           }
           New-Item -ItemType Directory -Force -Path $profileDir | Out-Null
           Copy-Item -LiteralPath $profile -Destination $profileTarget -Force
-          if (-not (Select-String -LiteralPath $profileTarget -Pattern '^shader_groups\tGlobalShaderCache=global #Engine/=engine #RED/=game
-
+          $expectedGroups = "shader_groups" + [char]9 + "GlobalShaderCache=global #Engine/=engine #RED/=game"
+          if (-not ((Get-Content -LiteralPath $profileTarget) -contains $expectedGroups)) {
+            throw "Guilty Gear Strive profile does not contain the expected inline shader source groups."
+          }
+          Push-Location $dst
+          try {
+            $env:DM_GAME = "0100AB401F136000"
+            python -c "import sys; sys.path.insert(0, 'dm/games'); import game; g=game.load(); assert g.get('shader_groups') == 'GlobalShaderCache=global #Engine/=engine #RED/=game'; print('Validated Guilty Gear Strive profile:', g.get('name'), '| shader groups:', g.get('shader_groups'))"
+            if ($LASTEXITCODE -ne 0) { throw "Guilty Gear Strive game profile failed to load or validate." }
+          } finally {
+            Remove-Item Env:\DM_GAME -ErrorAction SilentlyContinue
+            Pop-Location
+          }
+          Write-Host "Installed and validated Guilty Gear Strive USA's UE4 inline shader profile."
 
       - name: Apply pre-extracted build support overlay
         shell: pwsh
