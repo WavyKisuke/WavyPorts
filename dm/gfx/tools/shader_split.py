@@ -5019,7 +5019,16 @@ _YAZ0_NATIVE = os.environ.get('DM_YAZ0_NATIVE') != '0'   # False when DM_YAZ0_NA
 def yaz0_native():
     """dm_yaz0 of yaz0.c (beside this file) through ctypes, or None where disabled (DM_YAZ0_NATIVE=0) or where it cannot be built or loaded (native_c.load): yaz0 then decodes in Python alone, with the same output"""
     if os.environ.get('DM_YAZ0_NATIVE') == '0': return None
-    import native_c
+    # Resolve dm/tools from this file's location rather than relying on the
+    # caller's working directory or an earlier sys.path setup.
+    tools_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), '../../tools'))
+    if tools_dir not in sys.path:
+        sys.path.insert(0, tools_dir)
+    try:
+        import native_c
+    except ImportError:
+        # The pure-Python Yaz0 decoder below remains available.
+        return None
     lib = native_c.load(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'yaz0.c'))
     if lib is None: return None
     f = lib.dm_yaz0; f.restype = ctypes.c_int; f.argtypes = (ctypes.c_char_p, ctypes.c_size_t, ctypes.c_void_p, ctypes.c_size_t)
