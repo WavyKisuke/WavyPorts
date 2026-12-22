@@ -126,6 +126,8 @@ jobs:
           try {
             python -c "import sys; sys.path.insert(0, 'dm/tools'); import native_c; assert native_c.command() is None; print('Windows native Yaz0 helper is importable; pure-Python decoder fallback is selected.')"
             if ($LASTEXITCODE -ne 0) { throw "Windows native Yaz0 helper import/fallback check failed." }
+            python -c "import sys; sys.path.insert(0, 'dm/gfx/tools'); sys.path.insert(0, 'dm/tools'); import idtech_res, uepak, shader_split; assert callable(uepak.inline_shaders); assert callable(shader_split.ue_legacy_jobs); assert callable(shader_split.ue_inline_shaders); print('Windows shader scanner imports passed: ID Tech RES + Unreal inline package scanners.')"
+            if ($LASTEXITCODE -ne 0) { throw "Windows shader scanner dependency/import check failed." }
           } finally {
             Pop-Location
           }
