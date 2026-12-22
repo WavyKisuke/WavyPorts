@@ -275,6 +275,21 @@ jobs:
           "GAME_BUILD=$gameBuild" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           Write-Host "Prepared game tree restored: $gameBuild"
 
+      - name: Write prod.keys from Actions secret
+        shell: pwsh
+        env:
+          PROD_KEYS: ${{ secrets.PROD_KEYS }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:PROD_KEYS)) {
+            throw "Missing PROD_KEYS repository secret. Add the same PROD_KEYS secret used by the Linux preparation workflow."
+          }
+          $keysPath = Join-Path $env:GAME_BUILD "prod.keys"
+          [System.IO.File]::WriteAllText($keysPath, $env:PROD_KEYS, [System.Text.UTF8Encoding]::new($false))
+          if (-not (Test-Path -LiteralPath $keysPath) -or (Get-Item -LiteralPath $keysPath).Length -eq 0) {
+            throw "Could not write prod.keys into the prepared game directory."
+          }
+          Write-Host "prod.keys was securely staged for the IPA compiler."
+
       - name: Compile IPA with Windows-native NXNative toolchain
         id: ipa
         working-directory: nxnative-windows
