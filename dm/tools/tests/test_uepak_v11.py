@@ -1,5 +1,6 @@
 """Version 11 encoded pak entries and single-block decompression, using synthetic paks only."""
 from pathlib import Path
+import os
 import struct
 import sys
 import tempfile
@@ -9,7 +10,13 @@ import zlib
 REPO = Path(__file__).resolve().parents[3]
 sys.path[:0] = [str(REPO / 'dm/gfx/tools'), str(Path(__file__).parent)]
 import uepak
-from test_uepak_iostore import ss
+_had_game = os.environ.get('DM_GAME')
+os.environ['DM_GAME'] = '010029B0118E8000'  # shader_split loads a game profile at import.
+import shader_split as ss
+if _had_game is None:
+    del os.environ['DM_GAME']
+else:
+    os.environ['DM_GAME'] = _had_game
 from test_uepak_key import aes_encrypt
 
 
