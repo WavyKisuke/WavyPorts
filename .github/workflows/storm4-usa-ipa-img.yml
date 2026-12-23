@@ -27,7 +27,7 @@ jobs:
       storage_tag: ${{ steps.publish.outputs.storage_tag }}
       update_version: ${{ steps.extract.outputs.update_version }}
     env:
-      STORM4_DOWNLOAD_WORKERS: "2"
+      STORM4_DOWNLOAD_WORKERS: "4"
     steps:
       - name: Checkout source
         uses: actions/checkout@v4
@@ -183,7 +183,7 @@ jobs:
           app=sys.argv[2].lower()
           wanted=f"{int(app,16)+0x800:016x}"
           versions=[]
-          for m in re.finditer(r"(?im)^content\\s+Patch\\s+([0-9a-f]{16})\\s+(\\d+)\\s*$",text):
+          for m in re.finditer(r"(?im)^content\s+Patch\s+([0-9a-f]{16})\s+(\d+)\s*$",text):
               tid,version=m.group(1).lower(),int(m.group(2))
               if tid == wanted: versions.append(version)
           if not versions: raise SystemExit("Could not read Storm 4 update version from nx_extract --contents output.")
