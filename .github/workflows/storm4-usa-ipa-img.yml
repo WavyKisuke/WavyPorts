@@ -2,11 +2,6 @@ name: Naruto Storm 4 US - Updated IPA + RomFS IMG
 
 on:
   workflow_dispatch:
-    inputs:
-      update_archive_url:
-        description: "Storm 4 US Update 1.2.0 RAR URL (paste the current BuffDrive URL)"
-        required: true
-        type: string
 
 permissions:
   contents: read
@@ -23,7 +18,7 @@ jobs:
     env:
       GAME_TITLE_ID: "010084D00CF5E000"
       GOOGLE_DRIVE_FOLDER_ID: "1MW2bFVdxf0IGrzWESEWr5JzW-M_KUCY4"
-      STORM4_UPDATE_ARCHIVE_URL: ${{ inputs.update_archive_url }}
+      STORM4_UPDATE_ARCHIVE_URL: ${{ secrets.STORM4_UPDATE_ARCHIVE_URL }}
       PYTHONUNBUFFERED: "1"
       DMSH_TARGETS: "ios"
     steps:
