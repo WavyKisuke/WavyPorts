@@ -22,6 +22,8 @@ jobs:
       STORM4_UPDATE_ARCHIVE_URL: "https://fs8.buffdrive.xyz/3qs/NARUTOSHIPPUDENULTIMATENINJASTORM4ROADTOBORUTO-Update1.2.0-NSP-Romsim.com.rar?download_token=56bd89350882f2c8f7406714d076e06ae4034a8ae5519098a64de1f513c74682"
       PYTHONUNBUFFERED: "1"
       DMSH_TARGETS: "ios"
+      # Storm 4 also has a secondary OpenGL renderer; build its iOS Metal shader library offline.
+      DM_NVN_GL_CAPTURE: "1"
     steps:
       - name: Checkout
         uses: actions/checkout@v4
