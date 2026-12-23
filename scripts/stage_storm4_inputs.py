@@ -24,12 +24,13 @@ if not entries: raise SystemExit("Public Google Drive folder is empty or inacces
 files=[]
 for entry in entries:
     rel=Path(entry.path)
-    name=rel.name
-    if not name or name in (".",".."): raise SystemExit(f"Unsafe Google Drive filename: {entry.path}")
-    files.append((entry,name))
-names=[name for _,name in files]
-if len(names)!=len(set(names)):
-    raise SystemExit("Duplicate filenames in public Google Drive folder; refusing ambiguous part set.")
+    if (not rel.parts or rel.is_absolute() or any(part in ("", ".", "..") for part in rel.parts)):
+        raise SystemExit(f"Unsafe Google Drive relative path: {entry.path}")
+    files.append((entry,rel))
+paths=[rel.as_posix() for _,rel in files]
+if len(paths)!=len(set(paths)):
+    duplicates=sorted({p for p in paths if paths.count(p)>1})
+    raise SystemExit(f"Duplicate relative paths in public Google Drive folder; refusing ambiguous files: {duplicates}")
 free=shutil.disk_usage(root).free
 print(f"Public Drive files={len(files)}, free space={free/GIB:.2f} GiB")
 if free<35*GIB:
@@ -37,8 +38,9 @@ if free<35*GIB:
 
 workers=max(1,min(8,int(os.environ.get("STORM4_DOWNLOAD_WORKERS","4"))))
 def download_public_file(pair):
-    entry,name=pair
-    target=base/name
+    entry,rel=pair
+    target=base/rel
+    target.parent.mkdir(parents=True,exist_ok=True)
     ok=gdown.download(id=entry.id, output=str(target), quiet=False,
                       use_cookies=False, resume=True, retries=3)
     if not ok or not target.is_file() or target.stat().st_size<=0:
@@ -57,7 +59,7 @@ with ThreadPoolExecutor(max_workers=workers) as pool:
     except Exception:
         for pending in futures: pending.cancel()
         raise
-downloaded.sort(key=lambda p:p.name.lower())
+downloaded.sort(key=lambda p:p.relative_to(base).as_posix().lower())
 
 extract=base/"extracted"; extract.mkdir()
 rar=[p for p in downloaded if re.search(r"\.rar(?:\.\d+)?$",p.name,re.I)]
@@ -78,8 +80,8 @@ else:
     for p in downloaded:
         for pat in patterns:
             m=pat.fullmatch(p.name)
-            if m: groups.setdefault(m.group(1),{})[int(m.group(2))]=p; break
-    if len(groups)!=1: raise SystemExit(f"Expected one numbered base-part group; found {list(groups)}")
+            if m: groups.setdefault((p.parent,m.group(1)),{})[int(m.group(2))]=p; break
+    if len(groups)!=1: raise SystemExit(f"Expected one numbered base-part group; found {[(str(parent),prefix) for parent,prefix in groups]}")
     parts=next(iter(groups.values())); nums=sorted(parts); start=nums[0]
     if start not in (0,1) or nums!=list(range(start,start+len(nums))): raise SystemExit(f"Missing/nonconsecutive base parts: {nums}")
     merged=base/"Storm4-base-merged"
