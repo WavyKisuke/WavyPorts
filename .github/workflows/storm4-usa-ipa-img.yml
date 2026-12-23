@@ -192,5 +192,5 @@ jobs:
       - name: Clean temporary inputs
         if: always()
         run: |
-          rm -rf "$RUNNER_TEMP/storm4-input" "$RUNNER_TEMP/storm4-venv" "$RUNNER_TEMP/storm4-build" "$RUNNER_TEMP/storm4-secret"
+          rm -rf "$RUNNER_TEMP/storm4-input" "$RUNNER_TEMP/storm4-venv" "$RUNNER_TEMP/storm4-build" "$RUNNER_TEMP/storm4-secret" "$RUNNER_TEMP/storm4-dlc-download"
           df -h "$RUNNER_TEMP"
