@@ -431,7 +431,7 @@ jobs:
 
           path = pathlib.Path(sys.argv[1])
           source = path.read_text(encoding="utf-8")
-          for function, module in (("casc_jobs", "casc"), ("frostbite_jobs", "frostbite")):
+          for function, module in (("casc_jobs", "casc"), ("frostbite_jobs", "frostbite"), ("forge_jobs", "forge")):
               match = re.search(r"(?m)^def " + re.escape(function) + r"\s*\([^\n]*\):\s*\n", source)
               if not match:
                   print(f"Optional scanner {function} is absent; skipping.")
@@ -462,7 +462,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Could not patch optional shader imports." }
           python -m py_compile $f
           if ($LASTEXITCODE -ne 0) { throw "Patched shader_split.py failed syntax validation." }
-          Write-Host "Optional CASC and Frostbite scanner syntax checks passed."
+          Write-Host "Optional CASC, Frostbite, and Forge scanner syntax checks passed."
 
       - name: Compile IPA with Windows-native NXNative toolchain
         id: ipa
