@@ -50,16 +50,38 @@ def list_folder(parent_id, relative=Path()):
             q=f"'{parent_id}' in parents and trashed = false",
             pageSize=1000,
             pageToken=token,
-            fields="nextPageToken,files(id,name,mimeType,size)",
+            fields="nextPageToken,files(id,name,mimeType,size,shortcutDetails(targetId,targetMimeType))",
             supportsAllDrives=True,
             includeItemsFromAllDrives=True).execute()
-        for item in response.get("files",[]):
+        for listed in response.get("files",[]):
+            item=listed
+            # Drive folder shortcuts are common when a shared folder is added
+            # through "Organize > Add shortcut". Resolve the target instead
+            # of trying to download the shortcut metadata as a binary file.
+            if listed.get("mimeType")=="application/vnd.google-apps.shortcut":
+                details=listed.get("shortcutDetails") or {}
+                target_id=details.get("targetId")
+                if not target_id:
+                    raise SystemExit(f"Google Drive shortcut has no target ID: {listed.get('name')!r}")
+                item=service.files().get(
+                    fileId=target_id,
+                    fields="id,name,mimeType,size,shortcutDetails(targetId,targetMimeType)",
+                    supportsAllDrives=True).execute()
+                print(f"Resolved Drive shortcut {listed.get('name')!r} -> {item.get('name')!r} ({item.get('mimeType')})",flush=True)
             name=item["name"]
             if name in ("",".","..") or "/" in name or "\\\\" in name:
                 raise SystemExit(f"Unsafe Google Drive filename: {name!r}")
             rel=relative/name
-            if item.get("mimeType")=="application/vnd.google-apps.folder":
+            mime=item.get("mimeType","")
+            if mime=="application/vnd.google-apps.folder":
                 list_folder(item["id"],rel)
+            elif mime.startswith("application/vnd.google-apps."):
+                raise SystemExit(
+                    f"Google Drive item {name!r} is a native Google Workspace document "
+                    f"({mime}), not a downloadable archive. Upload the original binary "
+                    f"RAR/7z/ZIP parts to this folder, or point the workflow at the folder "
+                    f"that contains them."
+                )
             else:
                 files.append((item,rel))
         token=response.get("nextPageToken")
