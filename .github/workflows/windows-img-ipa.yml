@@ -478,7 +478,10 @@ jobs:
               $indent + "    return [], []"
             )
             $lines.RemoveAt($importLine)
-            $lines.InsertRange($importLine, $replacementLines)
+            foreach ($replacementLine in $replacementLines) {
+              $lines.Insert($importLine, $replacementLine)
+              $importLine++
+            }
             Write-Host "Added optional-import guard to $($target.Function)."
           }
 
