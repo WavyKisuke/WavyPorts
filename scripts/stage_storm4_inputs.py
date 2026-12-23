@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Stage Storm 4 US base parts, Update 1.2.0 and Ports123 DLC for NXNative."""
-import hashlib, os, re, shutil, subprocess, urllib.request
+import hashlib, os, re, shutil, subprocess, time, urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 import gdown
@@ -44,17 +44,35 @@ print(f"Public Drive files={len(files)}, free space={free/GIB:.2f} GiB")
 if free<35*GIB:
     raise SystemExit("At least 35 GiB free is required before downloading Storm 4 base parts.")
 
-workers=max(1,min(8,int(os.environ.get("STORM4_DOWNLOAD_WORKERS","4"))))
+workers=max(1,min(4,int(os.environ.get("STORM4_DOWNLOAD_WORKERS","2"))))
 def download_public_file(pair):
     entry,rel=pair
     target=base/rel
     target.parent.mkdir(parents=True,exist_ok=True)
-    ok=gdown.download(id=entry.id, output=str(target), quiet=False,
-                      use_cookies=False, resume=True, retries=3)
-    if not ok or not target.is_file() or target.stat().st_size<=0:
-        target.unlink(missing_ok=True)
-        raise RuntimeError(f"Public Google Drive download failed: {rel}")
-    return target
+    last_error=None
+    # Drive can transiently reject simultaneous large-file requests. Retry the
+    # individual file with a fresh request and increasing cooldown; never keep
+    # a partial/HTML confirmation page as an archive volume.
+    for attempt in range(1,6):
+        try:
+            target.unlink(missing_ok=True)
+            ok=gdown.download(id=entry.id, output=str(target), quiet=False,
+                              use_cookies=False, resume=False, retries=2)
+            if ok and target.is_file() and target.stat().st_size>0:
+                with target.open("rb") as stream:
+                    signature=stream.read(16)
+                if signature.lstrip().lower().startswith((b"<!doctype",b"<html",b"<?xml")):
+                    raise RuntimeError("Google Drive returned an HTML confirmation/error page instead of file data")
+                return target
+            raise RuntimeError("gdown returned no complete file")
+        except Exception as exc:
+            last_error=exc
+            target.unlink(missing_ok=True)
+            if attempt<5:
+                delay=min(120,15*(2**(attempt-1)))
+                print(f"Google Drive download retry {attempt}/5 for {rel} (file id {entry.id}) after {type(exc).__name__}: {exc}; waiting {delay}s",flush=True)
+                time.sleep(delay)
+    raise RuntimeError(f"Google Drive download failed after 5 attempts: {rel} (file id {entry.id}): {last_error}") from last_error
 
 downloaded=[]
 print(f"Starting {len(files)} public Google Drive downloads with {workers} parallel workers.",flush=True)
