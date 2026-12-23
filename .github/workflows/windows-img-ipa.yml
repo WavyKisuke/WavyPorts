@@ -61,6 +61,14 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Install Python dependencies
+        shell: pwsh
+        run: |
+          python -m pip install --disable-pip-version-check --no-cache-dir --upgrade pip
+          python -m pip install --disable-pip-version-check --no-cache-dir lz4 "capstone>=5,<6" fonttools pillow pycryptodome "backports.zstd; python_version < '3.14'"
+          python -c "import sys; sys.path.insert(0, 'nxnative-windows/dm/tools'); from Crypto.Cipher import AES; from aes import decrypt; key=bytes(range(16)); plain=bytes(range(16)); iv=bytes(range(16,32)); assert decrypt(key, AES.new(key, AES.MODE_ECB).encrypt(plain)) == plain; assert decrypt(key, AES.new(key, AES.MODE_CBC, iv).encrypt(plain), iv) == plain; print('Windows AES ECB/CBC self-test passed.')"
+          if ($LASTEXITCODE -ne 0) { throw "Windows AES dependency or ECB/CBC self-test failed." }
+
       - name: Checkout fork shader readers
         uses: actions/checkout@v4
         with:
@@ -131,6 +139,8 @@ jobs:
           python -m py_compile $aesTarget
           if ($LASTEXITCODE -ne 0) { throw "Windows AES helper failed Python syntax validation." }
           Write-Host "Installed Windows-compatible AES ECB/CBC helper for the Unreal Pak reader."
+          python -c "import sys; sys.path.insert(0, 'nxnative-windows/dm/tools'); from Crypto.Cipher import AES; from aes import decrypt; key=bytes(range(16)); plain=bytes(range(16)); iv=bytes(range(16,32)); assert decrypt(key, AES.new(key, AES.MODE_ECB).encrypt(plain)) == plain; assert decrypt(key, AES.new(key, AES.MODE_CBC, iv).encrypt(plain), iv) == plain; print('Windows AES ECB/CBC self-test passed.')"
+          if ($LASTEXITCODE -ne 0) { throw "Windows AES dependency or ECB/CBC self-test failed." }
 
           Push-Location $dst
           try {
@@ -240,14 +250,6 @@ jobs:
           if (-not (Test-Path (Join-Path $llvm "clang.exe"))) { throw "LLVM clang.exe was not installed." }
           if (-not (Test-Path (Join-Path $llvm "ld64.lld.exe"))) { throw "LLVM ld64.lld.exe was not installed." }
           "$llvm" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-
-      - name: Install Python dependencies
-        shell: pwsh
-        run: |
-          python -m pip install --disable-pip-version-check --no-cache-dir --upgrade pip
-          python -m pip install --disable-pip-version-check --no-cache-dir lz4 "capstone>=5,<6" fonttools pillow pycryptodome "backports.zstd; python_version < '3.14'"
-          python -c "import sys; sys.path.insert(0, 'nxnative-windows/dm/tools'); from Crypto.Cipher import AES; from aes import decrypt; key=bytes(range(16)); plain=bytes(range(16)); iv=bytes(range(16,32)); assert decrypt(key, AES.new(key, AES.MODE_ECB).encrypt(plain)) == plain; assert decrypt(key, AES.new(key, AES.MODE_CBC, iv).encrypt(plain), iv) == plain; print('Windows AES ECB/CBC self-test passed.')"
-          if ($LASTEXITCODE -ne 0) { throw "Windows AES dependency or ECB/CBC self-test failed." }
 
       - name: Run UE Pak v11 shader regression tests
         working-directory: nxnative-windows
