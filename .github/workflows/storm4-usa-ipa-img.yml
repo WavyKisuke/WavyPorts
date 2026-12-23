@@ -306,8 +306,8 @@ jobs:
     name: macOS - build iOS IPA and matching RomFS IMG
     needs: prepare
     if: ${{ always() && (needs.prepare.result == 'success' || inputs.build_mode == 'macos_only') }}
-    runs-on: xcode-27
-    timeout-minutes: 35
+    runs-on: groundbox-macos
+    timeout-minutes: 60
     steps:
       - name: Checkout source
         uses: actions/checkout@v4
