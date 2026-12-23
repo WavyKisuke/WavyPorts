@@ -2,6 +2,22 @@ name: Naruto Storm 4 US - Linux extraction + macOS IPA and IMG
 
 on:
   workflow_dispatch:
+    inputs:
+      skip_linux:
+        description: "Skip Linux preparation and reuse an existing Storm 4 build from WavyKisuke/Ports"
+        required: true
+        type: boolean
+        default: false
+      ports_release_tag:
+        description: "Existing prepared Storm 4 release tag in WavyKisuke/Ports (used when Skip Linux is enabled)"
+        required: false
+        type: string
+        default: "storm4-51441977680-1"
+      update_version:
+        description: "Prepared build version folder (used when Skip Linux is enabled)"
+        required: false
+        type: string
+        default: "v131072"
 
 permissions:
   contents: read
@@ -21,6 +37,7 @@ env:
 jobs:
   prepare:
     name: Linux - download, merge, extract and publish prepared build
+    if: ${{ !inputs.skip_linux }}
     runs-on: ubuntu-latest
     timeout-minutes: 360
     outputs:
@@ -285,7 +302,7 @@ jobs:
   build_macos:
     name: macOS - build iOS IPA and matching RomFS IMG
     needs: prepare
-    if: ${{ needs.prepare.result == 'success' }}
+    if: ${{ always() && (needs.prepare.result == 'success' || inputs.skip_linux) }}
     runs-on: xcode-27
     timeout-minutes: 360
     steps:
@@ -349,8 +366,8 @@ jobs:
         id: restore
         env:
           GH_TOKEN: ${{ secrets.HINOKAMI_STORAGE_TOKEN }}
-          STORAGE_TAG: ${{ needs.prepare.outputs.storage_tag }}
-          UPDATE_VERSION: ${{ needs.prepare.outputs.update_version }}
+          STORAGE_TAG: ${{ inputs.skip_linux && inputs.ports_release_tag || needs.prepare.outputs.storage_tag }}
+          UPDATE_VERSION: ${{ inputs.skip_linux && inputs.update_version || needs.prepare.outputs.update_version }}
         shell: bash
         run: |
           set -euo pipefail
