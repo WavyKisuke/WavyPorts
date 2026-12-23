@@ -335,7 +335,8 @@ jobs:
           du -xhd 1 "$HOME/Library" /Applications /usr/local 2>/dev/null | sort -h | tail -25 || true
           echo "=== Disk after cleanup ==="
           df -h "$RUNNER_TEMP"
-          FREE="$(df -B1 "$RUNNER_TEMP" | awk 'NR==2 {print $4}')"
+          FREE_KB="$(df -Pk "$RUNNER_TEMP" | awk 'NR==2 {print $4}')"
+          FREE="$((FREE_KB * 1024))"
           GIB="$(awk -v b="$FREE" 'BEGIN {printf "%.1f", b/1024/1024/1024}')"
           echo "Free macOS workspace after cleanup: $GIB GiB"
           if [ "$FREE" -lt $((40 * 1024 * 1024 * 1024)) ]; then
@@ -430,7 +431,8 @@ jobs:
           echo "STORM4_UPDATE_VERSION=$UPDATE_VERSION" >> "$GITHUB_ENV"
           du -sh "$RUNNER_TEMP/$GAME_TITLE_ID"_build
           df -h "$RUNNER_TEMP"
-          FREE="$(df -B1 "$RUNNER_TEMP" | awk 'NR==2 {print $4}')"
+          FREE_KB="$(df -Pk "$RUNNER_TEMP" | awk 'NR==2 {print $4}')"
+          FREE="$((FREE_KB * 1024))"
           GIB="$(awk -v b="$FREE" 'BEGIN {printf "%.1f", b/1024/1024/1024}')"
           echo "Free macOS workspace after prepared-build restore: $GIB GiB"
           if [ "$FREE" -lt $((24 * 1024 * 1024 * 1024)) ]; then
