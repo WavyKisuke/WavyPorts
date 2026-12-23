@@ -1,5 +1,8 @@
 name: Naruto Storm 4 USA — Windows IPA and RomFS IMG
 on:
+  push:
+    branches:
+      - naruto-storm4-windows
   workflow_dispatch:
     inputs:
       build_source:
@@ -18,6 +21,7 @@ on:
         description: "Direct package URL or public Google Drive folder URL containing all base-game parts"
         type: string
         required: true
+        default: "https://drive.google.com/drive/folders/14ekn6S3QJONkIpAqipFmf0Y0nNCm0Khn"
       title_id:
         description: "Storm 4 USA base-game title ID"
         type: string
@@ -49,17 +53,17 @@ concurrency:
   cancel-in-progress: false
 jobs:
   prepare:
-    if: ${{ github.ref == 'refs/heads/naruto-storm4-windows' && inputs.build_source == 'prepare' }}
+    if: ${{ github.ref == 'refs/heads/naruto-storm4-windows' && (github.event_name == 'push' || inputs.build_source == 'prepare') }}
     name: Linux — download, extract and prepare game data
     runs-on: ubuntu-latest
     timeout-minutes: 360
     outputs:
       storage_tag: ${{ steps.stage.outputs.storage_tag }}
     env:
-      BASE_URL: ${{ inputs.base_package_url }}
-      TITLE_ID: ${{ inputs.title_id }}
-      PACKAGE_VERSION: ${{ inputs.package_version }}
-      BASE_SHA: ${{ inputs.expected_base_sha256 }}
+      BASE_URL: ${{ inputs.base_package_url || 'https://drive.google.com/drive/folders/14ekn6S3QJONkIpAqipFmf0Y0nNCm0Khn' }}
+      TITLE_ID: ${{ inputs.title_id || '010084D00CF5E000' }}
+      PACKAGE_VERSION: ${{ inputs.package_version || 'v0' }}
+      BASE_SHA: ${{ inputs.expected_base_sha256 || '' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -307,13 +311,13 @@ jobs:
   build:
     name: Windows — receive Linux build, compile IPA and package matching IMG
     needs: prepare
-    if: ${{ github.ref == 'refs/heads/naruto-storm4-windows' && always() && !cancelled() && inputs.output_mode != 'prepare-only' && (needs.prepare.result == 'success' || needs.prepare.result == 'skipped') }}
+    if: ${{ github.ref == 'refs/heads/naruto-storm4-windows' && always() && !cancelled() && (github.event_name == 'push' || inputs.output_mode != 'prepare-only') && (needs.prepare.result == 'success' || needs.prepare.result == 'skipped') }}
     runs-on: windows-latest
     timeout-minutes: 360
     env:
       PREPARED_TAG: ${{ needs.prepare.outputs.storage_tag || inputs.prepared_build_tag }}
-      TITLE_ID: ${{ inputs.title_id }}
-      PACKAGE_VERSION: ${{ inputs.package_version }}
+      TITLE_ID: ${{ inputs.title_id || '010084D00CF5E000' }}
+      PACKAGE_VERSION: ${{ inputs.package_version || 'v0' }}
       BUILD_ROOT: D:\\nxnative-build
       OUT_DIR: D:\\nxnative-output
 
@@ -330,7 +334,7 @@ jobs:
           Write-Host "Validated Naruto Storm 4 USA only: $env:TITLE_ID / $env:PACKAGE_VERSION"
 
       - name: Checkout NXNativeWindows build implementation
-        if: ${{ inputs.output_mode != 'img-only' }}
+        if: ${{ github.event_name == 'push' || inputs.output_mode != 'img-only' }}
         uses: actions/checkout@v4
         with:
           repository: zenvyzenshiro/NXNativeWindows
@@ -339,7 +343,7 @@ jobs:
           persist-credentials: false
 
       - name: Checkout NXNative pre-extracted overlay
-        if: ${{ inputs.output_mode != 'img-only' }}
+        if: ${{ github.event_name == 'push' || inputs.output_mode != 'img-only' }}
         uses: actions/checkout@v4
         with:
           repository: WavyKisuke/nxnative-nobc
@@ -348,20 +352,20 @@ jobs:
           persist-credentials: false
 
       - name: Set up Python for overlay validation
-        if: ${{ inputs.output_mode != 'img-only' }}
+        if: ${{ github.event_name == 'push' || inputs.output_mode != 'img-only' }}
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
 
       - name: Install Python dependencies
-        if: ${{ inputs.output_mode != 'img-only' }}
+        if: ${{ github.event_name == 'push' || inputs.output_mode != 'img-only' }}
         shell: pwsh
         run: |
           python -m pip install --disable-pip-version-check --no-cache-dir --upgrade pip
           python -m pip install --disable-pip-version-check --no-cache-dir lz4 "capstone>=5,<6" fonttools pillow pycryptodome "backports.zstd; python_version < '3.14'"
 
       - name: Install Naruto Windows AES helper and validate native fallback
-        if: ${{ inputs.output_mode != 'img-only' }}
+        if: ${{ github.event_name == 'push' || inputs.output_mode != 'img-only' }}
         shell: pwsh
         run: |
           $dst = Join-Path $env:GITHUB_WORKSPACE "nxnative-windows"
@@ -406,7 +410,7 @@ print("Built-in pure-Python Yaz0 decoder self-test passed.")
           }
 
       - name: Patch Clang CPU target for Windows LLVM
-        if: ${{ inputs.output_mode != 'img-only' }}
+        if: ${{ github.event_name == 'push' || inputs.output_mode != 'img-only' }}
         working-directory: nxnative-windows
         shell: pwsh
         run: |
@@ -483,13 +487,13 @@ print("Built-in pure-Python Yaz0 decoder self-test passed.")
 
 
       - name: Install .NET SDK 10
-        if: ${{ inputs.output_mode != 'img-only' }}
+        if: ${{ github.event_name == 'push' || inputs.output_mode != 'img-only' }}
         uses: actions/setup-dotnet@v4
         with:
           dotnet-version: "10.0.x"
 
       - name: Install LLVM
-        if: ${{ inputs.output_mode != 'img-only' }}
+        if: ${{ github.event_name == 'push' || inputs.output_mode != 'img-only' }}
         shell: pwsh
         run: |
           choco install llvm -y --no-progress
@@ -499,7 +503,7 @@ print("Built-in pure-Python Yaz0 decoder self-test passed.")
           "$llvm" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
 
       - name: Install Vulkan SDK (SPIRV-Cross)
-        if: ${{ inputs.output_mode != 'img-only' }}
+        if: ${{ github.event_name == 'push' || inputs.output_mode != 'img-only' }}
         shell: pwsh
         run: |
           choco install vulkan-sdk -y --no-progress
@@ -525,7 +529,7 @@ print("Built-in pure-Python Yaz0 decoder self-test passed.")
           Write-Host "Zstandard found at $($zstd.FullName)"
 
       - name: Download, verify and install Apple toolchain from Ports/Tools
-        if: ${{ inputs.output_mode != 'img-only' }}
+        if: ${{ github.event_name == 'push' || inputs.output_mode != 'img-only' }}
         env:
           GH_TOKEN: ${{ secrets.HINOKAMI_STORAGE_TOKEN }}
         shell: pwsh
@@ -593,7 +597,7 @@ print("Built-in pure-Python Yaz0 decoder self-test passed.")
           Write-Host "Metal Developer Tools 6.2 and Xcode 27.3 iPhoneOS SDK are ready."
 
       - name: Validate Windows build toolchain
-        if: ${{ inputs.output_mode != 'img-only' }}
+        if: ${{ github.event_name == 'push' || inputs.output_mode != 'img-only' }}
         working-directory: nxnative-windows
         shell: pwsh
         run: |
@@ -688,7 +692,7 @@ print("Built-in pure-Python Yaz0 decoder self-test passed.")
           Write-Host "Original base package staged at the build root for the upstream Windows pipeline; its extraction can be reused."
 
       - name: Validate prepared extraction and profile destination
-        if: ${{ inputs.output_mode != 'img-only' }}
+        if: ${{ github.event_name == 'push' || inputs.output_mode != 'img-only' }}
         shell: pwsh
         run: |
           $versionDir = $env:GAME_VERSION_DIR
@@ -708,7 +712,7 @@ print("Built-in pure-Python Yaz0 decoder self-test passed.")
           Write-Host "The upstream pipeline will create or reuse its provisional profile under: $profileRoot\$($env:TITLE_ID)"
 
       - name: Compile IPA with Windows-native NXNative toolchain
-        if: ${{ inputs.output_mode != 'img-only' }}
+        if: ${{ github.event_name == 'push' || inputs.output_mode != 'img-only' }}
         id: ipa
         working-directory: nxnative-windows
         shell: pwsh
@@ -773,7 +777,7 @@ print("Built-in pure-Python Yaz0 decoder self-test passed.")
           retention-days: 90
 
       - name: Upload IPA artifact
-        if: always() && inputs.output_mode != 'img-only' && steps.ipa.outcome == 'success'
+        if: always() && (github.event_name == 'push' || inputs.output_mode != 'img-only') && steps.ipa.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
           name: naruto-storm4-usa-ipa
