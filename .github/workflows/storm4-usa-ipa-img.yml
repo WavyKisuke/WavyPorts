@@ -23,7 +23,7 @@ jobs:
     env:
       GAME_TITLE_ID: "010084D00CF5E000"
       GOOGLE_DRIVE_FOLDER_ID: "1MW2bFVdxf0IGrzWESEWr5JzW-M_KUCY4"
-      STORM4_UPDATE_ARCHIVE_URL: ${ inputs.update_archive_url }
+      STORM4_UPDATE_ARCHIVE_URL: ${{ inputs.update_archive_url }}
       PYTHONUNBUFFERED: "1"
       DMSH_TARGETS: "ios"
     steps:
@@ -82,7 +82,7 @@ jobs:
 
       - name: Write prod.keys from Actions secret
         env:
-          PROD_KEYS: ${ secrets.PROD_KEYS }
+          PROD_KEYS: ${{ secrets.PROD_KEYS }}
         run: |
           set -euo pipefail
           test -n "$PROD_KEYS" || { echo "::error::Missing PROD_KEYS secret"; exit 1; }
@@ -93,7 +93,7 @@ jobs:
 
       - name: Download Storm 4 DLC from Ports123
         env:
-          GH_TOKEN: ${ github.token }
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/storm4-dlc-download"
@@ -107,7 +107,7 @@ jobs:
       - name: Download, merge and extract US base + update + DLC
         timeout-minutes: 180
         env:
-          GOOGLE_SERVICE_ACCOUNT_JSON: ${ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }
+          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
         run: |
           set -euo pipefail
           "$PYTHON_BIN" scripts/stage_storm4_inputs.py
@@ -161,7 +161,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: Naruto-Storm-4-US-Update-1.2.0-DLC-IPA
-          path: ${ runner.temp }/storm4-output/Naruto-Storm-4-US-Update-1.2.0-DLC.ipa
+          path: ${{ runner.temp }}/storm4-output/Naruto-Storm-4-US-Update-1.2.0-DLC.ipa
           if-no-files-found: warn
           compression-level: 0
           retention-days: 90
@@ -171,7 +171,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: Naruto-Storm-4-US-Update-1.2.0-DLC-RomFS-IMG
-          path: ${ runner.temp }/storm4-output/RomFS.img
+          path: ${{ runner.temp }}/storm4-output/RomFS.img
           if-no-files-found: warn
           compression-level: 0
           retention-days: 90
@@ -188,8 +188,8 @@ jobs:
         with:
           name: Naruto-Storm-4-build-diagnostics
           path: |
-            ${ runner.temp }/storm4-build/**/logs/*.log
-            ${ runner.temp }/storm4-build/**/logs/*.txt
+            ${{ runner.temp }}/storm4-build/**/logs/*.log
+            ${{ runner.temp }}/storm4-build/**/logs/*.txt
           if-no-files-found: ignore
           compression-level: 6
           retention-days: 30
