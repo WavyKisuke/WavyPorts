@@ -100,8 +100,8 @@ else:
             with parts[n].open("rb") as f: shutil.copyfileobj(f,out,8*1024*1024)
     with merged.open("rb") as check: magic=check.read(8)
     if magic.startswith(b"Rar!"): merged=merged.with_suffix(".rar")
-    elif magic.startswith(b"7z\\xbc\\xaf\\x27\\x1c"): merged=merged.with_suffix(".7z")
-    elif magic.startswith(b"PK\\x03\\x04"): merged=merged.with_suffix(".zip")
+    elif magic[:2]==b"7z": merged=merged.with_suffix(".7z")
+    elif magic[:2]==b"PK": merged=merged.with_suffix(".zip")
     else: raise SystemExit(f"Reassembled base archive has an unknown header: {magic!r}")
     subprocess.run(["7zz","x","-y","-bd",f"-o{extract}",str(merged)],check=True)
 
