@@ -59,10 +59,24 @@ jobs:
           fi
 
       - name: Install Linux extraction prerequisites
+        shell: bash
         run: |
           set -euo pipefail
           sudo apt-get update
           sudo apt-get install --yes clang zlib1g-dev zstd curl 7zip
+          # Ubuntu runner images may expose 7-Zip as 7zz or 7z depending on package.
+          if ! command -v 7zz >/dev/null 2>&1 && ! command -v 7z >/dev/null 2>&1 && ! command -v 7za >/dev/null 2>&1; then
+            sudo apt-get install --yes p7zip-full
+          fi
+          SEVEN_ZIP="$(command -v 7zz || command -v 7z || command -v 7za || true)"
+          if [ -z "$SEVEN_ZIP" ]; then
+            echo "::error::No 7-Zip executable found after installing 7zip and p7zip-full."
+            dpkg -l | grep -Ei '7zip|p7zip' || true
+            exit 1
+          fi
+          echo "Using archive extractor: $SEVEN_ZIP"
+          "$SEVEN_ZIP" | head -n 2 || true
+          echo "STORM4_7ZIP=$SEVEN_ZIP" >> "$GITHUB_ENV"
           dotnet --info || true
 
       - name: Set up .NET 10
