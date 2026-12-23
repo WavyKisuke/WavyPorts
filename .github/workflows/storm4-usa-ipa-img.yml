@@ -62,7 +62,7 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update
-          sudo apt-get install --yes clang zlib1g-dev zstd curl p7zip-full
+          sudo apt-get install --yes clang zlib1g-dev zstd curl 7zip
           dotnet --info || true
 
       - name: Set up .NET 10
