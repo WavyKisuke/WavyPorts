@@ -53,7 +53,8 @@ downloaded=[]
 for i,x in enumerate(sorted(items,key=lambda z:z["name"].lower()),1):
     name=Path(x["name"]).name
     if not name or name in (".",".."): raise SystemExit("Unsafe Drive filename.")
-    target=base/f"{i:04d}-{name}"
+    target=base/name
+    if target.exists(): raise SystemExit(f"Duplicate filename in Google Drive folder: {name}")
     size=int(x.get("size") or 0)
     if size<=0: raise SystemExit(f"Missing Drive file size: {name}")
     req=drive.files().get_media(fileId=x["id"],supportsAllDrives=True)
@@ -97,7 +98,8 @@ else:
     with merged.open("wb") as out:
         for n in nums:
             with parts[n].open("rb") as f: shutil.copyfileobj(f,out,8*1024*1024)
-    if merged.read_bytes()[:4]!=b"Rar!": raise SystemExit("Reassembled base file is not a RAR archive.")
+    with merged.open("rb") as check:
+        if check.read(4)!=b"Rar!": raise SystemExit("Reassembled base file is not a RAR archive.")
     subprocess.run(["7zz","x","-y","-bd",f"-o{extract}",str(merged)],check=True)
 
 packages=sorted(p for p in extract.rglob("*") if p.is_file() and p.suffix.lower() in (".nsp",".nsz"))
