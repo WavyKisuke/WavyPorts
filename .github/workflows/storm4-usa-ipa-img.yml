@@ -93,7 +93,7 @@ jobs:
 
       - name: Download Storm 4 DLC from Ports123
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ secrets.HINOKAMI_STORAGE_TOKEN }}
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/storm4-dlc-download"
