@@ -434,7 +434,14 @@ jobs:
           $functionMatch = [regex]::Match($c, $functionPattern)
           if (-not $functionMatch.Success) { throw "Could not find frostbite_jobs function." }
           $functionBody = $functionMatch.Value
-          $importPattern = '(?m)^([ \t]*)import frostbite\b[^\r\n]*
+          $importPattern = '(?m)^([ \t]*)import frostbite\b[^\n]*$'
+          $patchedFunction = [regex]::Replace($functionBody, $importPattern, {
+            param($m)
+            $indent = $m.Groups[1].Value
+            return $indent + "try:`n" + $indent + "    import frostbite`n" + $indent + "except ModuleNotFoundError:`n" + $indent + "    return [], []"
+          }, 1)
+          if ($patchedFunction -eq $functionBody) { throw "Could not patch frostbite_jobs optional import." }
+          $new = $c.Substring(0, $functionMatch.Index) + $patchedFunction + $c.Substring($functionMatch.Index + $functionMatch.Length)
           [IO.File]::WriteAllText($f, $new, [System.Text.UTF8Encoding]::new($false))
           python -m py_compile $f
           if ($LASTEXITCODE -ne 0) { throw "Patched shader_split.py failed syntax validation." }
