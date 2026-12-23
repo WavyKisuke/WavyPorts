@@ -429,14 +429,73 @@ jobs:
           $c = $new
 
           # Guilty Gear Strive is Unreal-based; Frostbite scanning is irrelevant.
-          # Make frostbite_jobs return no jobs when its optional helper is absent.
-          $pattern = '(?sm)(^def frostbite_jobs\(files, parts=64\):.*?^[ \t]+)import frostbite\b'
-          $new = [regex]::Replace($c, $pattern, {
+          # Patch only the import line inside frostbite_jobs, preserving its indentation.
+          $functionPattern = '(?ms)^def frostbite_jobs\(files, parts=64\):.*?(?=^def |\z)'
+          $functionMatch = [regex]::Match($c, $functionPattern)
+          if (-not $functionMatch.Success) { throw "Could not find frostbite_jobs function." }
+          $functionBody = $functionMatch.Value
+          $importPattern = '(?m)^([ \t]*)import frostbite\b[^\r\n]*
+          [IO.File]::WriteAllText($f, $new, [System.Text.UTF8Encoding]::new($false))
+          python -m py_compile $f
+          if ($LASTEXITCODE -ne 0) { throw "Patched shader_split.py failed syntax validation." }
+          Write-Host "Optional casc and Frostbite scanners now skip cleanly when their helpers are unavailable."
+
+      - name: Compile IPA with Windows-native NXNative toolchain
+        id: ipa
+        working-directory: nxnative-windows
+        shell: pwsh
+        env:
+          PROD_KEYS: ${{ secrets.PROD_KEYS }}
+          PYTHONIOENCODING: utf-8
+          PYTHONUTF8: "1"
+        run: |
+          # The upstream progress reporter prints Unicode check/cross symbols; force UTF-8 on Windows runners.
+          [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+          $env:PYTHONIOENCODING = "utf-8"
+          $env:PYTHONUTF8 = "1"
+          if ([string]::IsNullOrWhiteSpace($env:PROD_KEYS)) {
+            throw "Missing PROD_KEYS repository secret. The Linux preparation workflow uses this same secret; add it to this repository before compiling."
+          }
+          $keysFile = Join-Path $env:RUNNER_TEMP "prod.keys"
+          [System.IO.File]::WriteAllText($keysFile, $env:PROD_KEYS, [System.Text.UTF8Encoding]::new($false))
+          if (-not (Test-Path -LiteralPath $keysFile -PathType Leaf) -or (Get-Item $keysFile).Length -eq 0) {
+            throw "prod.keys was not written to the runner temp directory."
+          }
+          $ipa = Join-Path $env:OUT_DIR "Guilty-Gear-Strive-USA.ipa"
+          $profileFile = Join-Path $env:PROFILE_ROOT "$($env:TITLE_ID)\game.tsv"
+          python win\build_ipa_windows.py "$env:BUILD_ROOT" -k "$keysFile" --package "$env:PACKAGE_VERSION" --pre-extracted "$env:GAME_VERSION_DIR" --title-id "$env:TITLE_ID" --profile-out "$env:PROFILE_ROOT" --platform ios --gpu none --allow-other-metal --romfs separate --keep-extracted --out "$ipa"
+          $buildExit = $LASTEXITCODE
+          if ($buildExit -ne 0) { throw "Windows IPA compilation failed (exit $buildExit). The original pipeline error is above; inspect its survey/profile messages before any post-build checks." }
+          if (-not (Test-Path -LiteralPath $profileFile -PathType Leaf)) {
+            throw "IPA command returned success but did not create the expected build-local profile at $profileFile."
+          }
+          Write-Host "Prepared-extraction profile is present: $profileFile"
+          if (-not (Test-Path $ipa) -or (Get-Item $ipa).Length -eq 0) { throw "IPA compiler exited without producing a non-empty IPA." }
+
+      - name: Upload IPA artifact
+        if: always() && steps.ipa.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: guilty-gear-strive-usa-ipa
+          path: D:\\nxnative-output\\Guilty-Gear-Strive-USA.ipa
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 90
+
+      - name: Final disk report
+        if: always()
+        shell: pwsh
+        run: |
+          Get-PSDrive -PSProvider FileSystem
+
+
+          $patchedFunction = [regex]::Replace($functionBody, $importPattern, {
             param($m)
             $indent = $m.Groups[1].Value
             return $indent + "try:`n" + $indent + "    import frostbite`n" + $indent + "except ModuleNotFoundError:`n" + $indent + "    return [], []"
           }, 1)
-          if ($new -eq $c) { throw "Could not patch frostbite_jobs optional import." }
+          if ($patchedFunction -eq $functionBody) { throw "Could not patch frostbite_jobs optional import." }
+          $new = $c.Substring(0, $functionMatch.Index) + $patchedFunction + $c.Substring($functionMatch.Index + $functionMatch.Length)
 
           [IO.File]::WriteAllText($f, $new, [System.Text.UTF8Encoding]::new($false))
           python -m py_compile $f
