@@ -416,14 +416,32 @@ jobs:
           Write-Host "Using the prepared extraction directly: $versionDir"
           Write-Host "A fresh provisional profile will be generated from this exact ExeFS and RomFS.img under: $profileRoot\$($env:TITLE_ID)"
 
-      - name: Skip missing casc module
+      - name: Skip missing optional shader modules
         shell: pwsh
         run: |
           $f = "$env:GITHUB_WORKSPACE\nxnative-windows\dm\gfx\tools\shader_split.py"
-          $c = Get-Content $f -Raw
+          $c = Get-Content -LiteralPath $f -Raw
+
+          # Some game-family scanners are optional. If their helper module is not
+          # installed, skip that scanner instead of aborting every game's shader plan.
           $new = $c -replace '(?m)^([ \t]+)import casc\b[^\r\n]*', "`$1try:`n`$1    import casc`n`$1except ModuleNotFoundError:`n`$1    return [], []"
-          if ($new -eq $c) { throw "import casc not found, nothing patched" }
-          [IO.File]::WriteAllText($f, $new)
+          if ($new -eq $c) { throw "Could not patch the optional casc import." }
+          $c = $new
+
+          # Guilty Gear Strive is Unreal-based; Frostbite scanning is irrelevant.
+          # Make frostbite_jobs return no jobs when its optional helper is absent.
+          $pattern = '(?sm)(^def frostbite_jobs\(files, parts=64\):.*?^[ \t]+)import frostbite\b'
+          $new = [regex]::Replace($c, $pattern, {
+            param($m)
+            $indent = $m.Groups[1].Value
+            return $indent + "try:`n" + $indent + "    import frostbite`n" + $indent + "except ModuleNotFoundError:`n" + $indent + "    return [], []"
+          }, 1)
+          if ($new -eq $c) { throw "Could not patch frostbite_jobs optional import." }
+
+          [IO.File]::WriteAllText($f, $new, [System.Text.UTF8Encoding]::new($false))
+          python -m py_compile $f
+          if ($LASTEXITCODE -ne 0) { throw "Patched shader_split.py failed syntax validation." }
+          Write-Host "Optional casc and Frostbite scanners now skip cleanly when their helpers are unavailable."
 
       - name: Compile IPA with Windows-native NXNative toolchain
         id: ipa
