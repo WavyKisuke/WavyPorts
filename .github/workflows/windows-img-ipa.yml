@@ -256,6 +256,31 @@ jobs:
           python -m unittest discover -s dm/tools/tests -t dm/tools/tests -p "test_uepak_v11.py" -v
           if ($LASTEXITCODE -ne 0) { throw "UE Pak v11 inline shader regression tests failed." }
 
+      - name: Install Vulkan SDK (SPIRV-Cross)
+        shell: pwsh
+        run: |
+          choco install vulkan-sdk -y --no-progress
+          if ($LASTEXITCODE -ne 0) { throw "Vulkan SDK installation failed." }
+          $spirv = Get-ChildItem -Path "C:\VulkanSDK" -Filter "spirv-cross.exe" -File -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $spirv) { throw "Vulkan SDK installed but spirv-cross.exe was not found." }
+          "NXW_SPIRV_CROSS_DIR=$($spirv.DirectoryName)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          Write-Host "SPIRV-Cross found at $($spirv.FullName)"
+
+      - name: Install Zstandard CLI
+        shell: pwsh
+        run: |
+          $release = Invoke-RestMethod -Uri "https://api.github.com/repos/facebook/zstd/releases/latest" -Headers @{ "User-Agent" = "nxnative-windows-builder" }
+          $asset = $release.assets | Where-Object { $_.name -match "win64.*\.zip$|win-x64.*\.zip$" } | Select-Object -First 1
+          if (-not $asset) { throw "Could not find an official Windows x64 Zstandard release archive." }
+          $zip = Join-Path $env:RUNNER_TEMP $asset.name
+          Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $zip
+          $dest = Join-Path $env:RUNNER_TEMP "zstd-cli"
+          Expand-Archive -LiteralPath $zip -DestinationPath $dest -Force
+          $zstd = Get-ChildItem -LiteralPath $dest -Filter "zstd.exe" -File -Recurse | Select-Object -First 1
+          if (-not $zstd) { throw "Official Zstandard archive did not contain zstd.exe." }
+          "NXW_ZSTD_DIR=$($zstd.DirectoryName)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          Write-Host "Zstandard found at $($zstd.FullName)"
+
       - name: Download, verify and install Apple toolchain from Ports/Tools
         shell: pwsh
         run: |
@@ -318,31 +343,6 @@ jobs:
           "NXW_METAL_TOOLS=$metalRoot" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           "NXW_IOS_SDK=$($sdk.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           Write-Host "Metal Developer Tools 6.2 and Xcode 27.3 iPhoneOS SDK are ready."
-
-      - name: Install Vulkan SDK (SPIRV-Cross)
-        shell: pwsh
-        run: |
-          choco install vulkan-sdk -y --no-progress
-          if ($LASTEXITCODE -ne 0) { throw "Vulkan SDK installation failed." }
-          $spirv = Get-ChildItem -Path "C:\VulkanSDK" -Filter "spirv-cross.exe" -File -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
-          if (-not $spirv) { throw "Vulkan SDK installed but spirv-cross.exe was not found." }
-          "NXW_SPIRV_CROSS_DIR=$($spirv.DirectoryName)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-          Write-Host "SPIRV-Cross found at $($spirv.FullName)"
-
-      - name: Install Zstandard CLI
-        shell: pwsh
-        run: |
-          $release = Invoke-RestMethod -Uri "https://api.github.com/repos/facebook/zstd/releases/latest" -Headers @{ "User-Agent" = "nxnative-windows-builder" }
-          $asset = $release.assets | Where-Object { $_.name -match "win64.*\.zip$|win-x64.*\.zip$" } | Select-Object -First 1
-          if (-not $asset) { throw "Could not find an official Windows x64 Zstandard release archive." }
-          $zip = Join-Path $env:RUNNER_TEMP $asset.name
-          Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $zip
-          $dest = Join-Path $env:RUNNER_TEMP "zstd-cli"
-          Expand-Archive -LiteralPath $zip -DestinationPath $dest -Force
-          $zstd = Get-ChildItem -LiteralPath $dest -Filter "zstd.exe" -File -Recurse | Select-Object -First 1
-          if (-not $zstd) { throw "Official Zstandard archive did not contain zstd.exe." }
-          "NXW_ZSTD_DIR=$($zstd.DirectoryName)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-          Write-Host "Zstandard found at $($zstd.FullName)"
 
       - name: Validate Windows build toolchain
         working-directory: nxnative-windows
