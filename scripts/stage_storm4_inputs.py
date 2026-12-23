@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Stage Storm 4 US base parts, Update 1.2.0 and Ports123 DLC for NXNative."""
 import hashlib, json, os, re, shutil, subprocess, urllib.request
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from google.oauth2 import service_account
 from googleapiclient.discovery import build
@@ -43,33 +44,58 @@ def inventory(fid):
 
 items=inventory(folder)
 if not items: raise SystemExit("Google Drive base folder is empty or inaccessible.")
+items=sorted(items,key=lambda z:z["name"].lower())
+names=[Path(x["name"]).name for x in items]
+if len(names)!=len(set(names)): raise SystemExit("Duplicate filenames in Google Drive folder; refusing ambiguous part set.")
+for x in items:
+    if not Path(x["name"]).name or Path(x["name"]).name in (".",".."): raise SystemExit("Unsafe Drive filename.")
+    if int(x.get("size") or 0)<=0: raise SystemExit(f"Missing Drive file size: {x['name']}")
 total=sum(int(x.get("size") or 0) for x in items)
 free=shutil.disk_usage(root).free
 need=max(35*GIB,total*2+8*GIB)
 print(f"Drive files={len(items)}, source={total/GIB:.2f} GiB, free={free/GIB:.2f} GiB, required={need/GIB:.2f} GiB")
 if free<need: raise SystemExit("Insufficient macOS runner disk space before base download.")
 
-downloaded=[]
-for i,x in enumerate(sorted(items,key=lambda z:z["name"].lower()),1):
+# Each worker owns its own Drive API client; google-api-python-client clients
+# are not shared across threads. Four concurrent streams balance throughput
+# against runner disk/network pressure. Override with STORM4_DOWNLOAD_WORKERS.
+workers=max(1,min(8,int(os.environ.get("STORM4_DOWNLOAD_WORKERS","4"))))
+def download_drive_file(x):
     name=Path(x["name"]).name
-    if not name or name in (".",".."): raise SystemExit("Unsafe Drive filename.")
     target=base/name
-    if target.exists(): raise SystemExit(f"Duplicate filename in Google Drive folder: {name}")
-    size=int(x.get("size") or 0)
-    if size<=0: raise SystemExit(f"Missing Drive file size: {name}")
-    req=drive.files().get_media(fileId=x["id"],supportsAllDrives=True)
+    size=int(x["size"])
+    worker_drive=build("drive","v3",credentials=creds,cache_discovery=False)
+    req=worker_drive.files().get_media(fileId=x["id"],supportsAllDrives=True)
     with target.open("wb") as out:
-        dl=MediaIoBaseDownload(out,req,chunksize=16*1024*1024); done=False
+        dl=MediaIoBaseDownload(out,req,chunksize=16*1024*1024)
+        done=False
         while not done:
             status,done=dl.next_chunk(num_retries=5)
             if status: print(f"{name}: {int(status.progress()*100)}%",flush=True)
-    if target.stat().st_size!=size: raise SystemExit(f"Drive size mismatch: {name}")
+    if target.stat().st_size!=size:
+        target.unlink(missing_ok=True)
+        raise RuntimeError(f"Drive size mismatch: {name}")
     if x.get("md5Checksum"):
         h=hashlib.md5()
         with target.open("rb") as f:
             for chunk in iter(lambda:f.read(8*1024*1024),b""): h.update(chunk)
-        if h.hexdigest().lower()!=x["md5Checksum"].lower(): raise SystemExit(f"Drive MD5 mismatch: {name}")
-    downloaded.append(target)
+        if h.hexdigest().lower()!=x["md5Checksum"].lower():
+            target.unlink(missing_ok=True)
+            raise RuntimeError(f"Drive MD5 mismatch: {name}")
+    return target
+
+downloaded=[]
+print(f"Starting {len(items)} Google Drive downloads with {workers} parallel workers.",flush=True)
+with ThreadPoolExecutor(max_workers=workers) as pool:
+    futures={pool.submit(download_drive_file,x):x for x in items}
+    try:
+        for future in as_completed(futures):
+            downloaded.append(future.result())
+            print(f"Verified download {len(downloaded)}/{len(items)}: {downloaded[-1].name}",flush=True)
+    except Exception:
+        for pending in futures: pending.cancel()
+        raise
+downloaded.sort(key=lambda p:p.name.lower())
 
 extract=base/"extracted"; extract.mkdir()
 rar=[p for p in downloaded if re.search(r"\.rar(?:\.\d+)?$",p.name,re.I)]
