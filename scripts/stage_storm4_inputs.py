@@ -111,7 +111,7 @@ if not packages:
     if len(chunks)==1:
         parts=next(iter(chunks.values())); nums=sorted(parts); start=nums[0]
         if start not in (0,1) or nums!=list(range(start,start+len(nums))): raise SystemExit(f"Missing NSP chunks: {nums}")
-        merged=root/"Storm4-US-base.nsp"
+        merged=base/"Storm4-US-base.nsp"
         with merged.open("wb") as out:
             for n in nums:
                 with parts[n].open("rb") as f: shutil.copyfileobj(f,out,8*1024*1024)
@@ -120,7 +120,7 @@ if len(packages)!=1: raise SystemExit(f"Expected one base NSP/NSZ after extracti
 base_pkg=packages[0]
 with base_pkg.open("rb") as f:
     if f.read(4) not in (b"PFS0",b"NSZ0"): raise SystemExit("Base package has invalid NSP/NSZ header.")
-base_out=root/f"Storm4-US-base{base_pkg.suffix.lower()}"; shutil.copy2(base_pkg,base_out)
+base_out=root/f"Storm4-US-base{base_pkg.suffix.lower()}"; shutil.move(str(base_pkg),base_out); shutil.rmtree(base)
 print(f"Verified reassembled base: {base_out.name} ({base_out.stat().st_size/GIB:.2f} GiB)")
 
 def fetch(url,dest):
@@ -137,7 +137,7 @@ upd_pkgs=sorted(p for p in upd_extract.rglob("*") if p.is_file() and p.suffix.lo
 if len(upd_pkgs)!=1: raise SystemExit(f"Expected one update NSP/NSZ, found {[p.name for p in upd_pkgs]}")
 with upd_pkgs[0].open("rb") as f:
     if f.read(4) not in (b"PFS0",b"NSZ0"): raise SystemExit("Update package has invalid header.")
-shutil.copy2(upd_pkgs[0],root/f"Storm4-US-update-1.2.0{upd_pkgs[0].suffix.lower()}")
+shutil.move(str(upd_pkgs[0]),root/f"Storm4-US-update-1.2.0{upd_pkgs[0].suffix.lower()}"); shutil.rmtree(update)
 
 dlc_extract=dlc/"extracted"; extract_rar(dlc_archive,dlc_extract)
 dlc_pkgs=sorted(p for p in dlc_extract.rglob("*") if p.is_file() and p.suffix.lower() in (".nsp",".nsz"))
@@ -145,8 +145,9 @@ if not dlc_pkgs: raise SystemExit("Ports123 DLC archive contains no NSP/NSZ pack
 for i,p in enumerate(dlc_pkgs,1):
     with p.open("rb") as f:
         if f.read(4) not in (b"PFS0",b"NSZ0"): raise SystemExit(f"Invalid DLC package header: {p.name}")
-    shutil.copy2(p,root/f"Storm4-US-DLC-{i:02d}{p.suffix.lower()}")
+    shutil.move(str(p),root/f"Storm4-US-DLC-{i:02d}{p.suffix.lower()}")
 
+shutil.rmtree(dlc)
 keys=Path(os.environ["PROD_KEYS_FILE"])
 if not keys.is_file() or not keys.stat().st_size: raise SystemExit("prod.keys is missing or empty.")
 shutil.copy2(keys,root/"prod.keys")
