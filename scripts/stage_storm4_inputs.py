@@ -94,12 +94,15 @@ else:
     if len(groups)!=1: raise SystemExit(f"Expected one numbered base-part group; found {list(groups)}")
     parts=next(iter(groups.values())); nums=sorted(parts); start=nums[0]
     if start not in (0,1) or nums!=list(range(start,start+len(nums))): raise SystemExit(f"Missing/nonconsecutive base parts: {nums}")
-    merged=base/"Storm4-base-merged.rar"
+    merged=base/"Storm4-base-merged"
     with merged.open("wb") as out:
         for n in nums:
             with parts[n].open("rb") as f: shutil.copyfileobj(f,out,8*1024*1024)
-    with merged.open("rb") as check:
-        if check.read(4)!=b"Rar!": raise SystemExit("Reassembled base file is not a RAR archive.")
+    with merged.open("rb") as check: magic=check.read(8)
+    if magic.startswith(b"Rar!"): merged=merged.with_suffix(".rar")
+    elif magic.startswith(b"7z\\xbc\\xaf\\x27\\x1c"): merged=merged.with_suffix(".7z")
+    elif magic.startswith(b"PK\\x03\\x04"): merged=merged.with_suffix(".zip")
+    else: raise SystemExit(f"Reassembled base archive has an unknown header: {magic!r}")
     subprocess.run(["7zz","x","-y","-bd",f"-o{extract}",str(merged)],check=True)
 
 packages=sorted(p for p in extract.rglob("*") if p.is_file() and p.suffix.lower() in (".nsp",".nsz"))
