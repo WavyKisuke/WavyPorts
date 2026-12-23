@@ -17,11 +17,6 @@ on:
         type: string
         required: true
         default: 'https://e10.megaupdownup.org/70a35db8fbe69bb200f4fae77c7c393a/Guilty_Gear_-Strive-_Nintendo_Switch_Edition_[0100AB401F136000][v0][US](Dumped).xci.part3.rar?download_token=84b7ff00cb659bfaeb5f158a6f2df590c1bb3e1d87f178db12e10aef1f91e432'
-      base_package_url:
-        description: "Direct base NSP/NSZ URL (used by game-specific universal workflow branches)"
-        type: string
-        required: false
-        default: "https://ts.buzzheavier.com/d/x16wy1gqn8co?v=dj0FTh0TvpeJGSFFB1vW8tD5-tS09O0FceVtgaE4oWHWV9nekcDtPkOBLMOsx8-aOh98-rSiQwgmO_s83DyioiYoGf-wYUlEtjItyfNbutawVkbqbv9StDFatNmX908dus1YyLTKRtDSyQVWww6k3pPme3cFarIrfPLRS2459cW_dLluEMN-kUbeVjVG3hJa3EYJBVQr09Okti-WqH7m-YaywO7lwzxRt6TTS672YGfsMYXwb2VZdBaTxEjhWhur3zNxQYRrndy_i1qYoiLM1CPWD8dl5CFNMDc_GabqiA7u8fEEqyFCvL9_9n8n78RiHZfXApvPpFhW4Q4byxJBto3jAJ_YfaWXCOh6YrU4EjG-2FEx2_Hi4u9l1_JJuGmWvN_e0U6hoKDBidEJuQ"
       update_url:
         description: "Optional update NSP/NSZ or ZIP URL"
         type: string
@@ -42,10 +37,6 @@ on:
         type: string
         required: true
         default: "v524288"
-      prepared_build_tag:
-        description: "Optional Ports release tag when reusing a prepared build"
-        type: string
-        required: false
       expected_base_sha256:
         description: "Optional expected SHA-256 for reassembled base package"
         type: string
@@ -61,15 +52,13 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: universal-game-build-${{ github.ref }}
+  group: guilty-gear-strive-usa-prepare-${{ github.ref }}
   cancel-in-progress: false
 jobs:
   prepare:
     name: Linux — download, extract and prepare game data
     runs-on: ubuntu-latest
     timeout-minutes: 360
-    outputs:
-      storage_tag: ${{ steps.stage.outputs.storage_tag }}
     env:
       BASE1: ${{ inputs.base_part1_url }}
       BASE2: ${{ inputs.base_part2_url }}
@@ -307,7 +296,6 @@ jobs:
           PY
           fi
       - name: Verify prepared build and transfer to Ports
-        id: stage
         env:
           GH_TOKEN: ${{ secrets.HINOKAMI_STORAGE_TOKEN }}
         shell: bash
@@ -348,9 +336,8 @@ jobs:
           PY
           rm -rf "$RUNNER_TEMP/input"
           test -n "$GH_TOKEN" || { echo "::error::Missing HINOKAMI_STORAGE_TOKEN for private Ports repository."; exit 1; }
-          TAG="universal-game-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          TAG="guilty-gear-strive-usa-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           ARCHIVE="$RUNNER_TEMP/Universal-Game-build.tar.zst"
           tar -C /mnt/work -cf - "${TITLE_ID}_build" "${TITLE_ID}_input" | zstd -T0 -3 -o "$ARCHIVE"
           split -b 1800m "$ARCHIVE" "$RUNNER_TEMP/Universal-Game-build.tar.zst.part-"
           gh release create "$TAG" "$RUNNER_TEMP"/Universal-Game-build.tar.zst.part-* --repo WavyKisuke/Ports --title "Universal prepared game $TITLE_ID $PACKAGE_VERSION" --notes "Linux-prepared game data. Title ID=$TITLE_ID; version=$PACKAGE_VERSION; run=$GITHUB_RUN_ID."
-          echo "storage_tag=$TAG" >> "$GITHUB_OUTPUT"
