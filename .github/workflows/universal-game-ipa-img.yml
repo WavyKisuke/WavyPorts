@@ -145,7 +145,6 @@ jobs:
                   os.environ["BASE2"]="https://e10.megaupdownup.org/a68c294545a1b860c4ce59469287373d/Guilty_Gear_-Strive-_Nintendo_Switch_Edition_[0100AB401F136000][v0][US](Dumped).xci.part2.rar?download_token=2bb2b6f690ee42e6bbb1142c6f321941c88c2fc04058d8382d0b9931e75aaa96"
                   print("BASE2: malformed/stale form value detected; using the saved refreshed USA direct-download URL.")
           specs=[("base.part1.rar",os.environ["BASE1"],"rar",""),("base.part2.rar",os.environ["BASE2"],"rar",""),("base.part3.rar",os.environ["BASE3"],"rar",""),("update.download",os.getenv("UPDATE_URL",""),"pkg",os.getenv("UPDATE_SHA","")),("dlc.download",os.getenv("DLC_URL",""),"pkg",os.getenv("DLC_SHA",""))]
-          lines=[]
           for name,url,kind,expected in specs:
               if not url:
                   if name.startswith("base."): raise SystemExit(f"{name}: URL required")
@@ -164,9 +163,7 @@ jobs:
                   for chunk in iter(lambda:f.read(8*1024*1024),b""): h.update(chunk)
               digest=h.hexdigest()
               if expected and digest.lower()!=expected.lower(): raise SystemExit(f"{name}: SHA-256 mismatch")
-              lines.append(f"{name}\t{p.stat().st_size}\t{digest}\n")
               print(f"{name}: {p.stat().st_size:,} bytes SHA-256 {digest}")
-          (root/"SHA256SUMS.txt").write_text("".join(lines))
           PY
       - name: Reassemble and inspect USA base package
         shell: bash
