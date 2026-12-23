@@ -308,11 +308,20 @@ jobs:
             if [ "$APP_DEVELOPER" != "$ACTIVE_DEVELOPER" ]; then sudo rm -rf "$APP"; fi
           done
           shopt -u nullglob
-          sudo rm -rf "$HOME/Library/Developer/Xcode/DerivedData" "$HOME/Library/Developer/Xcode/Archives" "$HOME/Library/Developer/Xcode/iOS DeviceSupport" "$HOME/Library/Developer/Xcode/DocumentationCache" "$HOME/Library/Developer/CoreSimulator" "$HOME/Library/Caches/org.swift.swiftpm" "$HOME/Library/Caches/Homebrew" "$HOME/Library/Caches/pip" "/Library/Developer/CoreSimulator/Profiles/Runtimes" "/Library/Developer/CoreSimulator/Caches" "/usr/local/lib/android" || true
+          sudo rm -rf "$HOME/Library/Developer/Xcode/DerivedData" "$HOME/Library/Developer/Xcode/Archives" "$HOME/Library/Developer/Xcode/iOS DeviceSupport" "$HOME/Library/Developer/Xcode/DocumentationCache" "$HOME/Library/Developer/CoreSimulator" "$HOME/Library/Caches/org.swift.swiftpm" "$HOME/Library/Caches/Homebrew" "$HOME/Library/Caches/pip" "$HOME/Library/Caches/CocoaPods" "$HOME/.npm/_cacache" "$HOME/.cache" "/Library/Developer/CoreSimulator/Profiles/Runtimes" "/Library/Developer/CoreSimulator/Caches" "/usr/local/lib/android" "/usr/local/share/chromium" "/usr/local/share/powershell" || true
           xcrun simctl delete unavailable 2>/dev/null || true
           brew cleanup -s 2>/dev/null || true
+          echo "=== Largest remaining top-level directories ==="
+          du -xhd 1 "$HOME/Library" /Applications /usr/local 2>/dev/null | sort -h | tail -25 || true
           echo "=== Disk after cleanup ==="
           df -h "$RUNNER_TEMP"
+          FREE="$(df -B1 "$RUNNER_TEMP" | awk 'NR==2 {print $4}')"
+          GIB="$(awk -v b="$FREE" 'BEGIN {printf "%.1f", b/1024/1024/1024}')"
+          echo "Free macOS workspace after cleanup: $GIB GiB"
+          if [ "$FREE" -lt $((40 * 1024 * 1024 * 1024)) ]; then
+            echo "::error::At least 40 GiB free is required on macOS before restoring/building Storm 4."
+            exit 1
+          fi
 
       - name: Verify Xcode and Metal toolchain
         run: |
@@ -357,7 +366,7 @@ jobs:
           if not assets: raise SystemExit(f"No Storm4 archive parts found in Ports release {release.get('tag_name')}")
           if len({a["name"] for a in assets})!=len(assets): raise SystemExit("Duplicate Storm4 archive part names")
           if any(int(a.get("size") or 0)<=0 for a in assets): raise SystemExit("Invalid empty Storm4 archive part")
-          free=shutil.disk_usage(dest).free; need=int(os.environ.get("STORM4_MIN_FREE_GIB","24"))*1024**3
+          free=shutil.disk_usage(dest).free; need=40*1024**3
           print(f"Prepared release {release.get('tag_name')}: {len(assets)} parts; macOS free={free/1024**3:.1f} GiB",flush=True)
           if free<need: raise SystemExit(f"Need at least {need/1024**3:.1f} GiB free before expanding prepared build.")
           zstd=subprocess.Popen(["zstd","-d","-c"],stdin=subprocess.PIPE,stdout=subprocess.PIPE)
@@ -401,6 +410,13 @@ jobs:
           echo "STORM4_UPDATE_VERSION=$UPDATE_VERSION" >> "$GITHUB_ENV"
           du -sh "$RUNNER_TEMP/$GAME_TITLE_ID"_build
           df -h "$RUNNER_TEMP"
+          FREE="$(df -B1 "$RUNNER_TEMP" | awk 'NR==2 {print $4}')"
+          GIB="$(awk -v b="$FREE" 'BEGIN {printf "%.1f", b/1024/1024/1024}')"
+          echo "Free macOS workspace after prepared-build restore: $GIB GiB"
+          if [ "$FREE" -lt $((24 * 1024 * 1024 * 1024)) ]; then
+            echo "::error::At least 24 GiB must remain free after restoring the prepared build; refusing to start the IPA build."
+            exit 1
+          fi
 
       - name: Build unsigned iOS IPA from Linux-prepared build
         id: build
