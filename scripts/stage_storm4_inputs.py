@@ -45,7 +45,7 @@ def download_public_file(pair):
                       use_cookies=False, resume=True, retries=3)
     if not ok or not target.is_file() or target.stat().st_size<=0:
         target.unlink(missing_ok=True)
-        raise RuntimeError(f"Public Google Drive download failed: {name}")
+        raise RuntimeError(f"Public Google Drive download failed: {rel}")
     return target
 
 downloaded=[]
@@ -65,6 +65,8 @@ extract=base/"extracted"; extract.mkdir()
 rar=[p for p in downloaded if re.search(r"\.rar(?:\.\d+)?$",p.name,re.I)]
 archives=[p for p in downloaded if p.suffix.lower() in (".7z",".zip")]
 if rar:
+    if len({p.parent for p in rar}) != 1:
+        raise SystemExit(f"Multiple RAR volume directories found: {sorted({str(p.parent) for p in rar})}")
     def seq(p):
         m=re.search(r"\.part(\d+)\.rar$",p.name,re.I) or re.search(r"\.rar\.(\d+)$",p.name,re.I)
         return int(m.group(1)) if m else 0
