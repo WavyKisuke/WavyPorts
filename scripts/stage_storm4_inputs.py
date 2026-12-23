@@ -5,6 +5,14 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 import gdown
 
+# Ubuntu images expose 7-Zip as either 7zz, 7z, or 7za.
+SEVEN_ZIP = os.environ.get("STORM4_7ZIP", "").strip()
+if not SEVEN_ZIP:
+    SEVEN_ZIP = next((shutil.which(name) for name in ("7zz", "7z", "7za") if shutil.which(name)), "")
+if not SEVEN_ZIP or not Path(SEVEN_ZIP).is_file():
+    raise SystemExit("7-Zip executable not found. Install 7zip/p7zip-full and set STORM4_7ZIP.")
+print(f"Using 7-Zip executable: {SEVEN_ZIP}", flush=True)
+
 GIB=1024**3
 root=Path(os.environ["RUNNER_TEMP"])/"storm4-input"
 base=root/"base"; update=root/"update"; dlc=root/"dlc"
@@ -72,10 +80,10 @@ if rar:
         return int(m.group(1)) if m else 0
     first=min(rar,key=lambda p:(seq(p),p.name.lower()))
     print(f"Extracting RAR volume set from {first.name}")
-    subprocess.run(["7zz","x","-y","-bd",f"-o{extract}",str(first)],check=True)
+    subprocess.run([SEVEN_ZIP,"x","-y","-bd",f"-o{extract}",str(first)],check=True)
 elif archives:
     if len(archives)!=1: raise SystemExit(f"Ambiguous base archives: {[p.name for p in archives]}")
-    subprocess.run(["7zz","x","-y","-bd",f"-o{extract}",str(archives[0])],check=True)
+    subprocess.run([SEVEN_ZIP,"x","-y","-bd",f"-o{extract}",str(archives[0])],check=True)
 else:
     patterns=[re.compile(r"^(.*?)[._ -](\d{3,})\.part$",re.I),re.compile(r"^(.*?)[._ -](\d{3,})$",re.I),re.compile(r"^(.*?)\.part[._ -]?(\d+)$",re.I)]
     groups={}
@@ -95,7 +103,7 @@ else:
     elif magic[:2]==b"7z": merged=merged.with_suffix(".7z")
     elif magic[:2]==b"PK": merged=merged.with_suffix(".zip")
     else: raise SystemExit(f"Reassembled base archive has an unknown header: {magic!r}")
-    subprocess.run(["7zz","x","-y","-bd",f"-o{extract}",str(merged)],check=True)
+    subprocess.run([SEVEN_ZIP,"x","-y","-bd",f"-o{extract}",str(merged)],check=True)
 
 packages=sorted(p for p in extract.rglob("*") if p.is_file() and p.suffix.lower() in (".nsp",".nsz"))
 if not packages:
@@ -124,7 +132,7 @@ def fetch(url,dest):
     if dest.stat().st_size<1024: raise SystemExit(f"Archive download too small: {dest.name}")
 def extract_rar(archive,dest):
     dest.mkdir(parents=True,exist_ok=True)
-    subprocess.run(["7zz","x","-y","-bd",f"-o{dest}",str(archive)],check=True)
+    subprocess.run([SEVEN_ZIP,"x","-y","-bd",f"-o{dest}",str(archive)],check=True)
 
 upd_archive=update/"Storm4-Update-1.2.0.rar"; fetch(url,upd_archive)
 upd_extract=update/"extracted"; extract_rar(upd_archive,upd_extract)
