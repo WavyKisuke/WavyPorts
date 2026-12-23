@@ -152,13 +152,11 @@ jobs:
           import re,sys
           text=open(sys.argv[1],encoding="utf-8",errors="replace").read()
           app=sys.argv[2].lower()
+          wanted=f"{int(app,16)+0x800:016x}"
           versions=[]
-          for m in re.finditer(r"(?im)^content\s+Patch\s+"+re.escape(app[:-3])+"[0-9a-f]{3}\s+(\d+)\s*$",text):
-              versions.append(int(m.group(1)))
-          if not versions:
-              for m in re.finditer(r"(?im)^content\s+Patch\s+([0-9a-f]{16})\s+(\d+)\s*$",text):
-                  tid,version=m.group(1).lower(),int(m.group(2))
-                  if tid == f"{int(app,16)+0x800:016x}": versions.append(version)
+          for m in re.finditer(r"(?im)^content\\s+Patch\\s+([0-9a-f]{16})\\s+(\\d+)\\s*$",text):
+              tid,version=m.group(1).lower(),int(m.group(2))
+              if tid == wanted: versions.append(version)
           if not versions: raise SystemExit("Could not read Storm 4 update version from nx_extract --contents output.")
           print("v"+str(max(versions)))
           PY
@@ -450,8 +448,8 @@ jobs:
         with:
           name: Naruto-Storm-4-macOS-build-diagnostics
           path: |
-            ${{ runner.temp }}/$GAME_TITLE_ID_build/**/logs/*.log
-            ${{ runner.temp }}/$GAME_TITLE_ID_build/**/logs/*.txt
+            ${{ runner.temp }}/010084D00CF5E000_build/**/logs/*.log
+            ${{ runner.temp }}/010084D00CF5E000_build/**/logs/*.txt
           if-no-files-found: ignore
           retention-days: 30
 
