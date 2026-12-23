@@ -424,6 +424,12 @@ jobs:
           IPA="$RUNNER_TEMP/storm4-output/Naruto-Storm-4-US-Update-1.2.0-DLC.ipa"
           if [ ! -s "$IPA" ]; then echo "::warning::IPA was not produced."; exit 1; fi
           unzip -t "$IPA" | tail -3
+          AOC_ENTRIES="$(unzip -Z1 "$IPA" | grep -E '^Payload/[^/]+\\.app/aoc/' | wc -l | tr -d ' ')"
+          if [ "$AOC_ENTRIES" -eq 0 ]; then
+            echo "::error::The IPA contains no packaged Storm 4 DLC AOC content. Refusing to report a DLC-complete IPA."
+            exit 1
+          fi
+          echo "Verified $AOC_ENTRIES packaged DLC entries in the IPA."
           shasum -a 256 "$IPA"
 
       - name: Upload Storm 4 IPA independently
