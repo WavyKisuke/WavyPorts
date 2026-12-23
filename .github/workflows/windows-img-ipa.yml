@@ -419,11 +419,11 @@ jobs:
       - name: Skip missing optional shader modules
         shell: pwsh
         run: |
-          $f = "$env:GITHUB_WORKSPACE\\nxnative-windows\\dm\\gfx\\tools\\shader_split.py"
+          $f = "$env:GITHUB_WORKSPACE\nxnative-windows\dm\gfx\tools\shader_split.py"
           if (-not (Test-Path -LiteralPath $f -PathType Leaf)) { throw "Shader scanner file is missing: $f" }
 
           $lines = [System.Collections.Generic.List[string]]::new()
-          foreach ($line in [regex]::Split((Get-Content -LiteralPath $f -Raw), "\\r?\\n")) { $lines.Add($line) }
+          foreach ($line in [regex]::Split((Get-Content -LiteralPath $f -Raw), "\r?\n")) { $lines.Add($line) }
 
           # CASC and Frostbite are optional readers. Different NXNative revisions
           # may omit their scanner functions or import the modules elsewhere.
@@ -436,7 +436,7 @@ jobs:
           foreach ($target in $targets) {
             $functionStart = -1
             for ($i = 0; $i -lt $lines.Count; $i++) {
-              if ($lines[$i] -cmatch "^def $($target.Function)\\s*\\(") { $functionStart = $i; break }
+              if ($lines[$i] -cmatch "^def $($target.Function)\s*\(") { $functionStart = $i; break }
             }
             if ($functionStart -lt 0) {
               Write-Host "Optional scanner $($target.Function) is absent; skipping."
@@ -450,7 +450,7 @@ jobs:
 
             $alreadyGuarded = $false
             for ($i = $functionStart + 1; $i -lt $functionEnd; $i++) {
-              if ($lines[$i] -match 'except\\s+ModuleNotFoundError') { $alreadyGuarded = $true; break }
+              if ($lines[$i] -match 'except\s+ModuleNotFoundError') { $alreadyGuarded = $true; break }
             }
             if ($alreadyGuarded) {
               Write-Host "$($target.Function) already handles a missing optional module; leaving it unchanged."
@@ -460,9 +460,9 @@ jobs:
             $importLine = -1
             $indent = ""
             for ($i = $functionStart + 1; $i -lt $functionEnd; $i++) {
-              if ($lines[$i] -cmatch "^([ \\t]*)import $($target.Module)(\\s|$)") {
+              if ($lines[$i] -cmatch "^([ \t]*)import $($target.Module)(\s|$)") {
                 $importLine = $i
-                $indent = [regex]::Match($lines[$i], '^([ \\t]*)').Groups[1].Value
+                $indent = [regex]::Match($lines[$i], '^([ \t]*)').Groups[1].Value
                 break
               }
             }
