@@ -485,7 +485,7 @@ jobs:
             Write-Host "Added optional-import guard to $($target.Function)."
           }
 
-          [IO.File]::WriteAllText($f, [string]::Join([Environment]::NewLine, $lines), [System.Text.UTF8Encoding]::new($false))
+          [IO.File]::WriteAllLines($f, $lines.ToArray(), [System.Text.UTF8Encoding]::new($false))
           python -m py_compile $f
           if ($LASTEXITCODE -ne 0) { throw "Patched shader_split.py failed syntax validation." }
           Write-Host "Optional CASC and Frostbite scanner checks passed."
