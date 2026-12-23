@@ -1909,7 +1909,10 @@ CASC = 'CASC'   # job tag of a range of one CASC archive's files (casc_jobs)
 def casc_jobs(files, parts=64):
     """Blizzard's CASC as Diablo II: Resurrected ships it (casc.py: archives <chunk>-<archive>.data listed by text manifests, 8.4 GB in 1.0.34): the current build's files, by archive, in
     ranges of about equal stored length. → ([(archive path, rel, (CASC, ((file ID, archive, offset, stored, decoded, encoding), …))), …], the archives taken: they hold nothing a loose scan reads)"""
-    import casc
+    try:
+        import casc
+    except ModuleNotFoundError:
+        return [], []
     jobs, taken = [], set()
     for d in sorted({os.path.dirname(p) for p, _ in files if os.path.basename(p) == 'build_key.txt'}):
         if not casc.is_casc(d): continue
