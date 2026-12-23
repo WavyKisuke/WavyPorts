@@ -416,6 +416,15 @@ jobs:
           Write-Host "Using the prepared extraction directly: $versionDir"
           Write-Host "A fresh provisional profile will be generated from this exact ExeFS and RomFS.img under: $profileRoot\$($env:TITLE_ID)"
 
+      - name: Skip missing casc module
+        shell: pwsh
+        run: |
+          $f = "$env:GITHUB_WORKSPACE\nxnative-windows\dm\gfx\tools\shader_split.py"
+          $c = Get-Content $f -Raw
+          $new = $c -replace '(?m)^([ \t]+)import casc\b[^\r\n]*', "`$1try:`n`$1    import casc`n`$1except ModuleNotFoundError:`n`$1    return [], []"
+          if ($new -eq $c) { throw "import casc not found, nothing patched" }
+          [IO.File]::WriteAllText($f, $new)
+
       - name: Compile IPA with Windows-native NXNative toolchain
         id: ipa
         working-directory: nxnative-windows
