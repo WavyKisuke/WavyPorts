@@ -12,7 +12,7 @@ concurrency:
 
 env:
   GAME_TITLE_ID: "010084D00CF5E000"
-  GOOGLE_DRIVE_FOLDER_URL: "https://drive.google.com/drive/folders/1MW2bFVdxf0IGrzWESEWr5JzW-M_KUCY4?usp=sharing"
+  GOOGLE_DRIVE_FOLDER_URL: "https://drive.google.com/drive/folders/14ekn6S3QJONkIpAqipFmf0Y0nNCm0Khn"
   STORM4_UPDATE_ARCHIVE_URL: "https://fs8.buffdrive.xyz/3qs/NARUTOSHIPPUDENULTIMATENINJASTORM4ROADTOBORUTO-Update1.2.0-NSP-Romsim.com.rar?download_token=56bd89350882f2c8f7406714d076e06ae4034a8ae5519098a64de1f513c74682"
   PYTHONUNBUFFERED: "1"
   DMSH_TARGETS: "ios"
