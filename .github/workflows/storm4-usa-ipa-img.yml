@@ -1,0 +1,201 @@
+name: Naruto Storm 4 US - Updated IPA + RomFS IMG
+
+on:
+  workflow_dispatch:
+    inputs:
+      update_archive_url:
+        description: "Storm 4 US Update 1.2.0 RAR URL (paste the current BuffDrive URL)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: storm4-us-ipa-img
+  cancel-in-progress: false
+
+jobs:
+  build:
+    # NXNative iOS Metal compilation and IPA packaging require macOS/Xcode.
+    runs-on: xcode-27
+    timeout-minutes: 360
+    env:
+      GAME_TITLE_ID: "010084D00CF5E000"
+      GOOGLE_DRIVE_FOLDER_ID: "1MW2bFVdxf0IGrzWESEWr5JzW-M_KUCY4"
+      STORM4_UPDATE_ARCHIVE_URL: ${ inputs.update_archive_url }
+      PYTHONUNBUFFERED: "1"
+      DMSH_TARGETS: "ios"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Reclaim runner disk space
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "=== Disk before cleanup ==="
+          df -h /
+          sudo rm -rf \
+            "$HOME/Library/Developer/Xcode/DerivedData" \
+            "$HOME/Library/Developer/Xcode/Archives" \
+            "$HOME/Library/Developer/Xcode/iOS DeviceSupport" \
+            "$HOME/Library/Developer/Xcode/DocumentationCache" \
+            "$HOME/Library/Developer/CoreSimulator/Devices" \
+            "$HOME/Library/Developer/CoreSimulator/Caches" \
+            "$HOME/Library/Caches/org.swift.swiftpm" \
+            "$HOME/Library/Caches/Homebrew" \
+            "$HOME/Library/Caches/pip" \
+            "/Library/Developer/CoreSimulator/Profiles/Runtimes" \
+            "/Library/Developer/CoreSimulator/Caches" || true
+          xcrun simctl delete unavailable 2>/dev/null || true
+          brew cleanup -s 2>/dev/null || true
+          echo "=== Disk after cleanup ==="
+          df -h "$RUNNER_TEMP"
+
+      - name: Verify Xcode and Metal toolchain
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          xcodebuild -showsdks
+          xcrun --sdk iphoneos --show-sdk-version
+          xcrun -sdk iphoneos metal --version
+          xcrun -sdk iphoneos metallib --version
+          xcodebuild -downloadComponent MetalToolchain
+
+      - name: Install build dependencies
+        run: |
+          set -euo pipefail
+          brew install python@3.12 xcodegen zstd glslang sevenzip
+          BASE_PY="$(brew --prefix python@3.12)/bin/python3.12"
+          "$BASE_PY" -m venv "$RUNNER_TEMP/storm4-venv"
+          PY="$RUNNER_TEMP/storm4-venv/bin/python"
+          "$PY" -m pip install --no-cache-dir --upgrade pip
+          "$PY" -m pip install --no-cache-dir google-api-python-client google-auth lz4 "capstone>=5,<6" fonttools nsz zbic "backports.zstd; python_version < '3.14'"
+          "$PY" -m pip cache purge || true
+          brew cleanup -s || true
+          rm -rf "$HOME/Library/Caches/pip" "$HOME/Library/Caches/Homebrew"
+          echo "PYTHON_BIN=$PY" >> "$GITHUB_ENV"
+          command -v 7zz
+
+      - name: Write prod.keys from Actions secret
+        env:
+          PROD_KEYS: ${ secrets.PROD_KEYS }
+        run: |
+          set -euo pipefail
+          test -n "$PROD_KEYS" || { echo "::error::Missing PROD_KEYS secret"; exit 1; }
+          mkdir -p "$RUNNER_TEMP/storm4-secret"
+          printf '%s' "$PROD_KEYS" > "$RUNNER_TEMP/storm4-secret/prod.keys"
+          chmod 600 "$RUNNER_TEMP/storm4-secret/prod.keys"
+          echo "PROD_KEYS_FILE=$RUNNER_TEMP/storm4-secret/prod.keys" >> "$GITHUB_ENV"
+
+      - name: Download Storm 4 DLC from Ports123
+        env:
+          GH_TOKEN: ${ github.token }
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/storm4-dlc-download"
+          gh release download Ports123 \
+            --repo WavyKisuke/Ports \
+            --pattern 'NARUTO.SHIPPUDEN.ULTIMATE.NINJA.STORM.4.ROAD.TO.BORUTO.NSP.US.2.DLC.rar' \
+            --dir "$RUNNER_TEMP/storm4-dlc-download"
+          test -s "$RUNNER_TEMP/storm4-dlc-download/NARUTO.SHIPPUDEN.ULTIMATE.NINJA.STORM.4.ROAD.TO.BORUTO.NSP.US.2.DLC.rar"
+          echo "STORM4_DLC_ARCHIVE=$RUNNER_TEMP/storm4-dlc-download/NARUTO.SHIPPUDEN.ULTIMATE.NINJA.STORM.4.ROAD.TO.BORUTO.NSP.US.2.DLC.rar" >> "$GITHUB_ENV"
+
+      - name: Download, merge and extract US base + update + DLC
+        timeout-minutes: 180
+        env:
+          GOOGLE_SERVICE_ACCOUNT_JSON: ${ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }
+        run: |
+          set -euo pipefail
+          "$PYTHON_BIN" scripts/stage_storm4_inputs.py
+
+      - name: Build unsigned iOS IPA with updated Storm 4
+        id: build
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/storm4-build" "$RUNNER_TEMP/storm4-output"
+          "$PYTHON_BIN" scripts/build_ipa_from_nsp.py "$RUNNER_TEMP/storm4-input" \
+            --keys "$RUNNER_TEMP/storm4-input/prod.keys" \
+            --title-id "$GAME_TITLE_ID" --platform ios \
+            --build-root "$RUNNER_TEMP/storm4-build" --gpu none --allow-other-metal \
+            --romfs separate --keep-extracted \
+            --out "$RUNNER_TEMP/storm4-output/Naruto-Storm-4-US-Update-1.2.0-DLC.ipa" \
+            --progress lines
+
+      - name: Verify and collect matching RomFS IMG
+        id: img
+        if: always()
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/storm4-output"
+          IMG="$("$PYTHON_BIN" -c 'import re,sys; from pathlib import Path; root=Path(sys.argv[1]); found=[(int(m.group(1)),p) for p in root.glob("**/extract/v*/RomFS.img") if (m:=re.fullmatch(r"v(\d+)",p.parent.name))]; print(max(found,key=lambda x:x[0])[1] if found else "")' "$RUNNER_TEMP/storm4-build")"
+          if [ -z "$IMG" ] || [ ! -s "$IMG" ]; then
+            echo "::error::Storm 4 RomFS.img was not produced."
+            exit 1
+          fi
+          "$PYTHON_BIN" -I dm/tools/romfs_image.py --identity "$IMG"
+          shasum -a 256 "$IMG"
+          cp "$IMG" "$RUNNER_TEMP/storm4-output/RomFS.img"
+          df -h "$RUNNER_TEMP"
+
+      - name: Verify IPA if present
+        id: ipa
+        if: always()
+        run: |
+          set -euo pipefail
+          IPA="$RUNNER_TEMP/storm4-output/Naruto-Storm-4-US-Update-1.2.0-DLC.ipa"
+          if [ ! -s "$IPA" ]; then
+            echo "::error::Storm 4 IPA was not produced."
+            exit 1
+          fi
+          unzip -t "$IPA" | tail -3
+          shasum -a 256 "$IPA"
+          ls -lh "$IPA" "$RUNNER_TEMP/storm4-output/RomFS.img" 2>/dev/null || true
+
+      - name: Upload Storm 4 IPA independently
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Naruto-Storm-4-US-Update-1.2.0-DLC-IPA
+          path: ${ runner.temp }/storm4-output/Naruto-Storm-4-US-Update-1.2.0-DLC.ipa
+          if-no-files-found: warn
+          compression-level: 0
+          retention-days: 90
+
+      - name: Upload matching Storm 4 RomFS IMG independently
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Naruto-Storm-4-US-Update-1.2.0-DLC-RomFS-IMG
+          path: ${ runner.temp }/storm4-output/RomFS.img
+          if-no-files-found: warn
+          compression-level: 0
+          retention-days: 90
+
+      - name: Report incomplete outputs after uploads
+        if: always() && (steps.build.outcome != 'success' || steps.ipa.outcome != 'success' || steps.img.outcome != 'success')
+        run: |
+          echo "::error::Storm 4 build or output verification was incomplete; any valid IPA/IMG outputs were uploaded."
+          exit 1
+
+      - name: Upload build diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Naruto-Storm-4-build-diagnostics
+          path: |
+            ${ runner.temp }/storm4-build/**/logs/*.log
+            ${ runner.temp }/storm4-build/**/logs/*.txt
+          if-no-files-found: ignore
+          compression-level: 6
+          retention-days: 30
+
+      - name: Clean temporary inputs
+        if: always()
+        run: |
+          rm -rf "$RUNNER_TEMP/storm4-input" "$RUNNER_TEMP/storm4-venv" "$RUNNER_TEMP/storm4-build" "$RUNNER_TEMP/storm4-secret"
+          df -h "$RUNNER_TEMP"
