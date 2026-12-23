@@ -201,9 +201,13 @@ jobs:
               result=subprocess.run([nx,keys,"--aoc",matches[0],str(image),tid,"--romfs-image"])
               if result.returncode or not image.is_file() or image.stat().st_size<=399:
                   raise SystemExit(f"DLC extraction failed or produced an empty image for {tid}")
-              h=hashlib.sha256(image.read_bytes()).hexdigest()
-              if h in hashes: raise SystemExit(f"DLC image {image.name} duplicates {hashes[h]}")
-              hashes[h]=image.name
+              h=hashlib.sha256()
+              with image.open("rb") as stream:
+                  for chunk in iter(lambda: stream.read(8*1024*1024), b""):
+                      h.update(chunk)
+              digest=h.hexdigest()
+              if digest in hashes: raise SystemExit(f"DLC image {image.name} duplicates {hashes[digest]}")
+              hashes[digest]=image.name
           print(f"Validated {len(seen)} unique non-empty DLC images.",flush=True)
           PY
           echo "update_version=$VERSION" >> "$GITHUB_OUTPUT"
