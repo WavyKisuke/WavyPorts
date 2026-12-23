@@ -18,7 +18,8 @@ jobs:
     env:
       GAME_TITLE_ID: "010084D00CF5E000"
       GOOGLE_DRIVE_FOLDER_ID: "1MW2bFVdxf0IGrzWESEWr5JzW-M_KUCY4"
-      STORM4_UPDATE_ARCHIVE_URL: ${{ secrets.STORM4_UPDATE_ARCHIVE_URL }}
+      # Direct source URL: no STORM4_UPDATE_ARCHIVE_URL Actions secret required.
+      STORM4_UPDATE_ARCHIVE_URL: "https://fs8.buffdrive.xyz/3qs/NARUTOSHIPPUDENULTIMATENINJASTORM4ROADTOBORUTO-Update1.2.0-NSP-Romsim.com.rar?download_token=56bd89350882f2c8f7406714d076e06ae4034a8ae5519098a64de1f513c74682"
       PYTHONUNBUFFERED: "1"
       DMSH_TARGETS: "ios"
     steps:
@@ -127,7 +128,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/storm4-output"
-          IMG="$("$PYTHON_BIN" -c 'import re,sys; from pathlib import Path; root=Path(sys.argv[1]); found=[(int(m.group(1)),p) for p in root.glob("**/extract/v*/RomFS.img") if (m:=re.fullmatch(r"v(\d+)",p.parent.name))]; print(max(found,key=lambda x:x[0])[1] if found else "")' "$RUNNER_TEMP/storm4-build")"
+          IMG="$("$PYTHON_BIN" -c 'import re,sys; from pathlib import Path; root=Path(sys.argv[1]); found=[(int(m.group(1)),p) for p in root.glob("**/extract/v*/RomFS.img") if (m:=re.fullmatch(r"v(\\d+)",p.parent.name))]; print(max(found,key=lambda x:x[0])[1] if found else "")' "$RUNNER_TEMP/storm4-build")"
           if [ -z "$IMG" ] || [ ! -s "$IMG" ]; then
             echo "::error::Storm 4 RomFS.img was not produced."
             exit 1
