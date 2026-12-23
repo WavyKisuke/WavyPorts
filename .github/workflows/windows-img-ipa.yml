@@ -140,15 +140,6 @@ jobs:
           python -c "import sys; sys.path.insert(0, 'nxnative-windows/dm/tools'); from Crypto.Cipher import AES; from aes import decrypt; key=bytes(range(16)); plain=bytes(range(16)); iv=bytes(range(16,32)); assert decrypt(key, AES.new(key, AES.MODE_ECB).encrypt(plain)) == plain; assert decrypt(key, AES.new(key, AES.MODE_CBC, iv).encrypt(plain), iv) == plain; print('Windows AES ECB/CBC self-test passed.')"
           if ($LASTEXITCODE -ne 0) { throw "Windows AES dependency or ECB/CBC self-test failed." }
 
-          Push-Location $dst
-          try {
-            python -c "import sys; sys.path.insert(0, 'dm/tools'); import native_c; assert native_c.command() is None; print('Windows native Yaz0 helper is importable; pure-Python decoder fallback is selected.')"
-            if ($LASTEXITCODE -ne 0) { throw "Windows native Yaz0 helper import/fallback check failed." }
-            python -c "import sys; sys.path.insert(0, 'dm/gfx/tools'); sys.path.insert(0, 'dm/tools'); import idtech_res, uepak, shader_split; assert callable(uepak.inline_shaders); assert callable(shader_split.ue_legacy_jobs); assert callable(shader_split.ue_inline_shaders); print('Windows shader scanner imports passed: ID Tech RES + Unreal inline package scanners.')"
-            if ($LASTEXITCODE -ne 0) { throw "Windows shader scanner dependency/import check failed." }
-          } finally {
-            Pop-Location
-          }
           # The provisional profile guess does not know this game's inline UE shader layout.
           # Install the researched title profile into the actual NXNativeWindows checkout.
           $profile = Join-Path $env:GITHUB_WORKSPACE "nxnative-overlay\dm\games\0100AB401F136000\game.tsv"
@@ -173,6 +164,18 @@ jobs:
             Pop-Location
           }
           Write-Host "Installed and validated Guilty Gear Strive USA's UE4 inline shader profile."
+
+          Push-Location $dst
+          try {
+            $env:DM_GAME = "0100AB401F136000"
+            python -c "import sys; sys.path.insert(0, 'dm/tools'); import native_c; assert native_c.command() is None; print('Windows native Yaz0 helper is importable; pure-Python decoder fallback is selected.')"
+            if ($LASTEXITCODE -ne 0) { throw "Windows native Yaz0 helper import/fallback check failed." }
+            python -c "import sys; sys.path.insert(0, 'dm/gfx/tools'); sys.path.insert(0, 'dm/tools'); import idtech_res, uepak, shader_split; assert callable(uepak.inline_shaders); assert callable(shader_split.ue_legacy_jobs); assert callable(shader_split.ue_inline_shaders); print('Windows shader scanner imports passed: ID Tech RES + Unreal inline package scanners.')"
+            if ($LASTEXITCODE -ne 0) { throw "Windows shader scanner dependency/import check failed." }
+          } finally {
+            Remove-Item Env:\DM_GAME -ErrorAction SilentlyContinue
+            Pop-Location
+          }
 
       - name: Apply pre-extracted build support overlay
         shell: pwsh
