@@ -19,8 +19,7 @@ if not dlc_archive.is_file(): raise SystemExit("Ports123 DLC RAR was not downloa
 
 # Public folder listing; no Google API key or service-account credentials.
 entries=gdown.download_folder(url=folder_url, output=str(base), quiet=True,
-                              use_cookies=False, remaining_ok=False,
-                              skip_download=True)
+                              use_cookies=False, skip_download=True)
 if not entries: raise SystemExit("Public Google Drive folder is empty or inaccessible.")
 files=[]
 for entry in entries:
