@@ -421,26 +421,38 @@ jobs:
         run: |
           $f = "$env:GITHUB_WORKSPACE\nxnative-windows\dm\gfx\tools\shader_split.py"
           if (-not (Test-Path -LiteralPath $f -PathType Leaf)) { throw "Shader scanner file is missing: $f" }
-          $c = Get-Content -LiteralPath $f -Raw
-          $lines = [System.Collections.Generic.List[string]]::new()
-          foreach ($line in [regex]::Split($c, "\r?\n")) { $lines.Add($line) }
 
-          # Locate each exact top-level function and patch only its own import line.
-          # Line-based matching avoids .NET regex multiline boundary differences.
+          $lines = [System.Collections.Generic.List[string]]::new()
+          foreach ($line in [regex]::Split((Get-Content -LiteralPath $f -Raw), "\r?\n")) { $lines.Add($line) }
+
+          # Patch only imports inside the named top-level scanner functions.
+          # If a scanner already has a ModuleNotFoundError guard, leave it untouched.
           $targets = @(
             @{ Function = "casc_jobs"; Module = "casc" },
             @{ Function = "frostbite_jobs"; Module = "frostbite" }
           )
+
           foreach ($target in $targets) {
             $functionStart = -1
             for ($i = 0; $i -lt $lines.Count; $i++) {
               if ($lines[$i] -cmatch "^def $($target.Function)\(files, parts=64\):\s*$") { $functionStart = $i; break }
             }
             if ($functionStart -lt 0) { throw "Could not find optional scanner function: $($target.Function)" }
+
             $functionEnd = $lines.Count
             for ($i = $functionStart + 1; $i -lt $lines.Count; $i++) {
               if ($lines[$i] -cmatch '^def ') { $functionEnd = $i; break }
             }
+
+            $alreadyGuarded = $false
+            for ($i = $functionStart + 1; $i -lt $functionEnd; $i++) {
+              if ($lines[$i] -match 'except\s+ModuleNotFoundError') { $alreadyGuarded = $true; break }
+            }
+            if ($alreadyGuarded) {
+              Write-Host "$($target.Function) already handles a missing optional module; leaving it unchanged."
+              continue
+            }
+
             $importLine = -1
             $indent = ""
             for ($i = $functionStart + 1; $i -lt $functionEnd; $i++) {
@@ -451,6 +463,7 @@ jobs:
               }
             }
             if ($importLine -lt 0) { throw "Could not find import $($target.Module) inside $($target.Function)." }
+
             $replacementLines = [string[]]@(
               $indent + "try:",
               $indent + "    import $($target.Module)",
@@ -459,14 +472,13 @@ jobs:
             )
             $lines.RemoveAt($importLine)
             $lines.InsertRange($importLine, $replacementLines)
-            Write-Host "Patched optional $($target.Module) import in $($target.Function)."
+            Write-Host "Added optional-import guard to $($target.Function)."
           }
 
-          $patched = [string]::Join([Environment]::NewLine, $lines)
-          [IO.File]::WriteAllText($f, $patched, [System.Text.UTF8Encoding]::new($false))
+          [IO.File]::WriteAllText($f, [string]::Join([Environment]::NewLine, $lines), [System.Text.UTF8Encoding]::new($false))
           python -m py_compile $f
           if ($LASTEXITCODE -ne 0) { throw "Patched shader_split.py failed syntax validation." }
-          Write-Host "Optional CASC and Frostbite job scanners passed Python syntax validation."
+          Write-Host "Optional CASC and Frostbite scanner guards passed Python syntax validation."
 
       - name: Compile IPA with Windows-native NXNative toolchain
         id: ipa
