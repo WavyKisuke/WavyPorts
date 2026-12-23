@@ -1,97 +1,60 @@
 #!/usr/bin/env python3
 """Stage Storm 4 US base parts, Update 1.2.0 and Ports123 DLC for NXNative."""
-import hashlib, json, os, re, shutil, subprocess, urllib.request
+import hashlib, os, re, shutil, subprocess, urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
-from google.oauth2 import service_account
-from googleapiclient.discovery import build
-from googleapiclient.http import MediaIoBaseDownload
+import gdown
 
 GIB=1024**3
 root=Path(os.environ["RUNNER_TEMP"])/"storm4-input"
 base=root/"base"; update=root/"update"; dlc=root/"dlc"
 for d in (base,update,dlc): d.mkdir(parents=True,exist_ok=True)
-folder=os.environ["GOOGLE_DRIVE_FOLDER_ID"]
+folder_url=os.environ["GOOGLE_DRIVE_FOLDER_URL"].strip()
 url=os.environ["STORM4_UPDATE_ARCHIVE_URL"].strip()
-secret=os.environ.get("GOOGLE_SERVICE_ACCOUNT_JSON","").strip()
 dlc_archive=Path(os.environ["STORM4_DLC_ARCHIVE"])
 if not url: raise SystemExit("Missing Update 1.2.0 URL workflow input.")
-if not secret: raise SystemExit("Missing GOOGLE_SERVICE_ACCOUNT_JSON secret.")
+if not folder_url.startswith("https://drive.google.com/drive/folders/"):
+    raise SystemExit("GOOGLE_DRIVE_FOLDER_URL must be a public Google Drive folder URL.")
 if not dlc_archive.is_file(): raise SystemExit("Ports123 DLC RAR was not downloaded.")
-creds=service_account.Credentials.from_service_account_info(json.loads(secret),scopes=["https://www.googleapis.com/auth/drive.readonly"])
-drive=build("drive","v3",credentials=creds,cache_discovery=False)
 
-def inventory(fid):
-    result=[]; todo=[fid]; seen=set()
-    while todo:
-        parent=todo.pop()
-        if parent in seen: continue
-        seen.add(parent); token=None
-        while True:
-            page=drive.files().list(q=f"'{parent}' in parents and trashed=false",pageSize=1000,pageToken=token,fields="nextPageToken,files(id,name,size,mimeType,md5Checksum,shortcutDetails)",corpora="allDrives",supportsAllDrives=True,includeItemsFromAllDrives=True).execute(num_retries=5)
-            for x in page.get("files",[]):
-                if x.get("mimeType")=="application/vnd.google-apps.folder": todo.append(x["id"])
-                elif x.get("mimeType")=="application/vnd.google-apps.shortcut":
-                    tid=(x.get("shortcutDetails") or {}).get("targetId")
-                    if tid:
-                        y=drive.files().get(fileId=tid,supportsAllDrives=True,fields="id,name,size,mimeType,md5Checksum").execute(num_retries=5)
-                        if y.get("mimeType")=="application/vnd.google-apps.folder": todo.append(y["id"])
-                        elif y.get("id"): result.append(y)
-                else: result.append(x)
-            token=page.get("nextPageToken")
-            if not token: break
-    return list({x["id"]:x for x in result}.values())
-
-items=inventory(folder)
-if not items: raise SystemExit("Google Drive base folder is empty or inaccessible.")
-items=sorted(items,key=lambda z:z["name"].lower())
-names=[Path(x["name"]).name for x in items]
-if len(names)!=len(set(names)): raise SystemExit("Duplicate filenames in Google Drive folder; refusing ambiguous part set.")
-for x in items:
-    if not Path(x["name"]).name or Path(x["name"]).name in (".",".."): raise SystemExit("Unsafe Drive filename.")
-    if int(x.get("size") or 0)<=0: raise SystemExit(f"Missing Drive file size: {x['name']}")
-total=sum(int(x.get("size") or 0) for x in items)
+# Public folder listing; no Google API key or service-account credentials.
+entries=gdown.download_folder(url=folder_url, output=str(base), quiet=True,
+                              use_cookies=False, remaining_ok=False,
+                              skip_download=True)
+if not entries: raise SystemExit("Public Google Drive folder is empty or inaccessible.")
+files=[]
+for entry in entries:
+    rel=Path(entry.path)
+    name=rel.name
+    if not name or name in (".",".."): raise SystemExit(f"Unsafe Google Drive filename: {entry.path}")
+    files.append((entry,name))
+names=[name for _,name in files]
+if len(names)!=len(set(names)):
+    raise SystemExit("Duplicate filenames in public Google Drive folder; refusing ambiguous part set.")
 free=shutil.disk_usage(root).free
-need=max(35*GIB,total*2+8*GIB)
-print(f"Drive files={len(items)}, source={total/GIB:.2f} GiB, free={free/GIB:.2f} GiB, required={need/GIB:.2f} GiB")
-if free<need: raise SystemExit("Insufficient macOS runner disk space before base download.")
+print(f"Public Drive files={len(files)}, free space={free/GIB:.2f} GiB")
+if free<35*GIB:
+    raise SystemExit("At least 35 GiB free is required before downloading Storm 4 base parts.")
 
-# Each worker owns its own Drive API client; google-api-python-client clients
-# are not shared across threads. Four concurrent streams balance throughput
-# against runner disk/network pressure. Override with STORM4_DOWNLOAD_WORKERS.
 workers=max(1,min(8,int(os.environ.get("STORM4_DOWNLOAD_WORKERS","4"))))
-def download_drive_file(x):
-    name=Path(x["name"]).name
+def download_public_file(pair):
+    entry,name=pair
     target=base/name
-    size=int(x["size"])
-    worker_drive=build("drive","v3",credentials=creds,cache_discovery=False)
-    req=worker_drive.files().get_media(fileId=x["id"],supportsAllDrives=True)
-    with target.open("wb") as out:
-        dl=MediaIoBaseDownload(out,req,chunksize=16*1024*1024)
-        done=False
-        while not done:
-            status,done=dl.next_chunk(num_retries=5)
-            if status: print(f"{name}: {int(status.progress()*100)}%",flush=True)
-    if target.stat().st_size!=size:
+    ok=gdown.download(id=entry.id, output=str(target), quiet=False,
+                      use_cookies=False, resume=True, retries=3)
+    if not ok or not target.is_file() or target.stat().st_size<=0:
         target.unlink(missing_ok=True)
-        raise RuntimeError(f"Drive size mismatch: {name}")
-    if x.get("md5Checksum"):
-        h=hashlib.md5()
-        with target.open("rb") as f:
-            for chunk in iter(lambda:f.read(8*1024*1024),b""): h.update(chunk)
-        if h.hexdigest().lower()!=x["md5Checksum"].lower():
-            target.unlink(missing_ok=True)
-            raise RuntimeError(f"Drive MD5 mismatch: {name}")
+        raise RuntimeError(f"Public Google Drive download failed: {name}")
     return target
 
 downloaded=[]
-print(f"Starting {len(items)} Google Drive downloads with {workers} parallel workers.",flush=True)
+print(f"Starting {len(files)} public Google Drive downloads with {workers} parallel workers.",flush=True)
 with ThreadPoolExecutor(max_workers=workers) as pool:
-    futures={pool.submit(download_drive_file,x):x for x in items}
+    futures={pool.submit(download_public_file,item):item for item in files}
     try:
         for future in as_completed(futures):
             downloaded.append(future.result())
-            print(f"Verified download {len(downloaded)}/{len(items)}: {downloaded[-1].name}",flush=True)
+            print(f"Downloaded {len(downloaded)}/{len(files)}: {downloaded[-1].name}",flush=True)
     except Exception:
         for pending in futures: pending.cancel()
         raise
