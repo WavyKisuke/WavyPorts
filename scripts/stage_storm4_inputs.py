@@ -3,7 +3,9 @@
 import hashlib, os, re, shutil, subprocess, time, urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
-import gdown
+from google.oauth2 import service_account
+from googleapiclient.discovery import build
+from googleapiclient.http import MediaIoBaseDownload
 
 # Ubuntu images expose 7-Zip as either 7zz, 7z, or 7za.
 SEVEN_ZIP = os.environ.get("STORM4_7ZIP", "").strip()
@@ -20,64 +22,97 @@ for d in (base,update,dlc): d.mkdir(parents=True,exist_ok=True)
 folder_url=os.environ["GOOGLE_DRIVE_FOLDER_URL"].strip()
 url=os.environ["STORM4_UPDATE_ARCHIVE_URL"].strip()
 dlc_archive=Path(os.environ["STORM4_DLC_ARCHIVE"])
+credentials_file=Path(os.environ["GOOGLE_SERVICE_ACCOUNT_FILE"])
 if not url: raise SystemExit("Missing Update 1.2.0 URL workflow input.")
-if not folder_url.startswith("https://drive.google.com/drive/folders/"):
-    raise SystemExit("GOOGLE_DRIVE_FOLDER_URL must be a public Google Drive folder URL.")
+m=re.search(r"/folders/([A-Za-z0-9_-]+)",folder_url)
+if not m: raise SystemExit("GOOGLE_DRIVE_FOLDER_URL must be a Google Drive folder URL.")
+folder_id=m.group(1)
+if not credentials_file.is_file(): raise SystemExit("Google service-account credentials file is missing.")
 if not dlc_archive.is_file(): raise SystemExit("Ports123 DLC RAR was not downloaded.")
 
-# Public folder listing; no Google API key or service-account credentials.
-entries=gdown.download_folder(url=folder_url, output=str(base), quiet=True,
-                              use_cookies=False, skip_download=True)
-if not entries: raise SystemExit("Public Google Drive folder is empty or inaccessible.")
+SCOPES=["https://www.googleapis.com/auth/drive.readonly"]
+credentials=service_account.Credentials.from_service_account_file(str(credentials_file),scopes=SCOPES)
+print(f"Authenticating Google Drive as {credentials.service_account_email}",flush=True)
+if credentials.service_account_email != "batman-ports@uchiha-ports-0698.iam.gserviceaccount.com":
+    raise SystemExit("Unexpected Google Drive service-account identity.")
+def drive_service():
+    return build("drive","v3",credentials=credentials,cache_discovery=False)
+# Traverse folders recursively, retaining relative paths. Drive API pagination
+# avoids the public-folder listing limitations of gdown.
+service=drive_service()
 files=[]
-for entry in entries:
-    rel=Path(entry.path)
-    if (not rel.parts or rel.is_absolute() or any(part in ("", ".", "..") for part in rel.parts)):
-        raise SystemExit(f"Unsafe Google Drive relative path: {entry.path}")
-    files.append((entry,rel))
+def list_folder(parent_id, relative=Path()):
+    token=None
+    while True:
+        response=service.files().list(
+            q=f"'{parent_id}' in parents and trashed = false",
+            pageSize=1000,
+            pageToken=token,
+            fields="nextPageToken,files(id,name,mimeType,size)",
+            supportsAllDrives=True,
+            includeItemsFromAllDrives=True
+        ).execute()
+        for item in response.get("files",[]):
+            name=item["name"]
+            if name in ("",".","..") or "/" in name or "\\\\" in name:
+                raise SystemExit(f"Unsafe Google Drive filename: {name!r}")
+            rel=relative/name
+            if item.get("mimeType")=="application/vnd.google-apps.folder":
+                list_folder(item["id"],rel)
+            else:
+                files.append((item,rel))
+        token=response.get("nextPageToken")
+        if not token: break
+list_folder(folder_id)
+if not files: raise SystemExit("Google Drive folder is empty or inaccessible to the service account.")
 paths=[rel.as_posix() for _,rel in files]
 if len(paths)!=len(set(paths)):
-    duplicates=sorted({p for p in paths if paths.count(p)>1})
-    raise SystemExit(f"Duplicate relative paths in public Google Drive folder; refusing ambiguous files: {duplicates}")
+    raise SystemExit("Duplicate relative paths in Google Drive folder; refusing ambiguous files.")
 free=shutil.disk_usage(root).free
-print(f"Public Drive files={len(files)}, free space={free/GIB:.2f} GiB")
+print(f"Authenticated Drive files={len(files)}, free space={free/GIB:.2f} GiB")
 if free<35*GIB:
     raise SystemExit("At least 35 GiB free is required before downloading Storm 4 base parts.")
 
 workers=max(1,min(4,int(os.environ.get("STORM4_DOWNLOAD_WORKERS","2"))))
-def download_public_file(pair):
-    entry,rel=pair
+def download_drive_file(pair):
+    item,rel=pair
     target=base/rel
     target.parent.mkdir(parents=True,exist_ok=True)
     last_error=None
-    # Drive can transiently reject simultaneous large-file requests. Retry the
-    # individual file with a fresh request and increasing cooldown; never keep
-    # a partial/HTML confirmation page as an archive volume.
     for attempt in range(1,6):
         try:
             target.unlink(missing_ok=True)
-            ok=gdown.download(id=entry.id, output=str(target), quiet=False,
-                              use_cookies=False, resume=False, retries=2)
-            if ok and target.is_file() and target.stat().st_size>0:
-                with target.open("rb") as stream:
-                    signature=stream.read(16)
+            # Build a separate client per worker to avoid sharing httplib2
+            # transport state across threads.
+            client=drive_service()
+            request=client.files().get_media(fileId=item["id"],supportsAllDrives=True)
+            with target.open("wb") as output:
+                downloader=MediaIoBaseDownload(output,request,chunksize=8*1024*1024)
+                done=False
+                while not done:
+                    _,done=downloader.next_chunk(num_retries=2)
+            if target.is_file() and target.stat().st_size>0:
+                expected=int(item.get("size") or 0)
+                if expected and target.stat().st_size!=expected:
+                    raise RuntimeError(f"Downloaded {target.stat().st_size} bytes; expected {expected}")
+                with target.open("rb") as stream: signature=stream.read(16)
                 if signature.lstrip().lower().startswith((b"<!doctype",b"<html",b"<?xml")):
-                    raise RuntimeError("Google Drive returned an HTML confirmation/error page instead of file data")
+                    raise RuntimeError("Google Drive returned an HTML/XML response instead of file data")
                 return target
-            raise RuntimeError("gdown returned no complete file")
+            raise RuntimeError("Google Drive returned an empty file")
         except Exception as exc:
             last_error=exc
             target.unlink(missing_ok=True)
             if attempt<5:
                 delay=min(120,15*(2**(attempt-1)))
-                print(f"Google Drive download retry {attempt}/5 for {rel} (file id {entry.id}) after {type(exc).__name__}: {exc}; waiting {delay}s",flush=True)
+                print(f"Google Drive retry {attempt}/5 for {rel} (file id {item['id']}) after {type(exc).__name__}: {exc}; waiting {delay}s",flush=True)
                 time.sleep(delay)
-    raise RuntimeError(f"Google Drive download failed after 5 attempts: {rel} (file id {entry.id}): {last_error}") from last_error
+    raise RuntimeError(f"Google Drive download failed after 5 attempts: {rel} (file id {item['id']}): {last_error}") from last_error
 
 downloaded=[]
-print(f"Starting {len(files)} public Google Drive downloads with {workers} parallel workers.",flush=True)
+print(f"Starting {len(files)} authenticated Google Drive downloads with {workers} parallel workers.",flush=True)
 with ThreadPoolExecutor(max_workers=workers) as pool:
-    futures={pool.submit(download_public_file,item):item for item in files}
+    futures={pool.submit(download_drive_file,item):item for item in files}
     try:
         for future in as_completed(futures):
             downloaded.append(future.result())
