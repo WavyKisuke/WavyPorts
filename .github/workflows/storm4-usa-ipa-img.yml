@@ -207,7 +207,7 @@ jobs:
           "$NX_EXTRACT" "$INPUT/prod.keys" --contents "${DLC_PACKAGES[@]}" | tee "$RUNNER_TEMP/storm4-dlc-contents.txt"
           python3 - "$NX_EXTRACT" "$INPUT/prod.keys" "$RUNNER_TEMP/storm4-dlc-contents.txt" "$AOC_DIR" "$GAME_TITLE_ID" "${DLC_PACKAGES[@]}" <<'PY'
           import hashlib,pathlib,re,subprocess,sys
-          nx,keys,report,out,base,*packages=sys.argv
+          nx,keys,report,out,base,*packages=sys.argv[1:]
           out=pathlib.Path(out); text=pathlib.Path(report).read_text(errors="replace")
           app=int(base,16); aoc_base=(app & ~0xfff)+0x1000
           ids=sorted(set(re.findall(r"(?im)^content\s+AddOnContent\s+([0-9a-f]{16})\s+\d+\s*$",text)))
