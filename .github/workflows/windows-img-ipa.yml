@@ -32,7 +32,6 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 360
     env:
-      GH_TOKEN: ${{ secrets.HINOKAMI_STORAGE_TOKEN }}
       PREPARED_TAG: ${{ inputs.prepared_build_tag }}
       TITLE_ID: ${{ inputs.title_id }}
       PACKAGE_VERSION: ${{ inputs.package_version }}
@@ -234,6 +233,8 @@ jobs:
           if ($free -lt 35GB) { throw "At least 35 GiB free space is required for the prepared game, extraction and IPA build." }
 
       - name: Validate Ports access
+        env:
+          GH_TOKEN: ${{ secrets.HINOKAMI_STORAGE_TOKEN }}
         shell: pwsh
         run: |
           if ([string]::IsNullOrWhiteSpace($env:GH_TOKEN)) {
@@ -287,6 +288,8 @@ jobs:
           Write-Host "Zstandard found at $($zstd.FullName)"
 
       - name: Download, verify and install Apple toolchain from Ports/Tools
+        env:
+          GH_TOKEN: ${{ secrets.HINOKAMI_STORAGE_TOKEN }}
         shell: pwsh
         run: |
           $root = Join-Path $env:BUILD_ROOT "apple-toolchain"
@@ -359,6 +362,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Windows native compile check failed." }
 
       - name: Download prepared game build from Ports
+        env:
+          GH_TOKEN: ${{ secrets.HINOKAMI_STORAGE_TOKEN }}
         shell: pwsh
         run: |
           $release = gh release view $env:PREPARED_TAG --repo WavyKisuke/Ports --json assets,tagName
@@ -431,7 +436,7 @@ jobs:
 
           path = pathlib.Path(sys.argv[1])
           source = path.read_text(encoding="utf-8")
-          for function, module in (("casc_jobs", "casc"), ("frostbite_jobs", "frostbite"), ("forge_jobs", "forge")):
+          for function, module in (("casc_jobs", "casc"), ("frostbite_jobs", "frostbite"), ("forge_jobs", "forge"), ("rpf_jobs", "rpf6")):
               match = re.search(r"(?m)^def " + re.escape(function) + r"\s*\([^\n]*\):\s*\n", source)
               if not match:
                   print(f"Optional scanner {function} is absent; skipping.")
@@ -442,7 +447,7 @@ jobs:
               if re.search(r"except\s+ModuleNotFoundError", body):
                   print(f"{function} already handles a missing optional module.")
                   continue
-              imported = re.search(r"(?m)^(\s*)import " + re.escape(module) + r"\s*$", body)
+              imported = re.search(r"(?m)^([ \\t]*)import " + re.escape(module) + r"[ \\t]*(?:#.*)?$", body)
               if not imported:
                   print(f"No direct import {module} in {function}; no patch needed.")
                   continue
@@ -505,6 +510,14 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 90
+
+      - name: Upload build logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-logs
+          path: D:\\nxnative-build\\*_build\\logs\\
+          if-no-files-found: ignore
 
       - name: Final disk report
         if: always()
