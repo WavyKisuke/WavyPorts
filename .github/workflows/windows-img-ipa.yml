@@ -419,14 +419,15 @@ jobs:
       - name: Skip missing optional shader modules
         shell: pwsh
         run: |
-          $f = "$env:GITHUB_WORKSPACE\nxnative-windows\dm\gfx\tools\shader_split.py"
+          $f = "$env:GITHUB_WORKSPACE\\nxnative-windows\\dm\\gfx\\tools\\shader_split.py"
           if (-not (Test-Path -LiteralPath $f -PathType Leaf)) { throw "Shader scanner file is missing: $f" }
 
           $lines = [System.Collections.Generic.List[string]]::new()
-          foreach ($line in [regex]::Split((Get-Content -LiteralPath $f -Raw), "\r?\n")) { $lines.Add($line) }
+          foreach ($line in [regex]::Split((Get-Content -LiteralPath $f -Raw), "\\r?\\n")) { $lines.Add($line) }
 
-          # Patch only imports inside the named top-level scanner functions.
-          # If a scanner already has a ModuleNotFoundError guard, leave it untouched.
+          # CASC and Frostbite are optional readers. Different NXNative revisions
+          # may omit their scanner functions or import the modules elsewhere.
+          # Only wrap a direct import when it actually exists in that function.
           $targets = @(
             @{ Function = "casc_jobs"; Module = "casc" },
             @{ Function = "frostbite_jobs"; Module = "frostbite" }
@@ -435,18 +436,21 @@ jobs:
           foreach ($target in $targets) {
             $functionStart = -1
             for ($i = 0; $i -lt $lines.Count; $i++) {
-              if ($lines[$i] -cmatch "^def $($target.Function)\(files, parts=64\):\s*$") { $functionStart = $i; break }
+              if ($lines[$i] -cmatch "^def $($target.Function)\\s*\\(") { $functionStart = $i; break }
             }
-            if ($functionStart -lt 0) { throw "Could not find optional scanner function: $($target.Function)" }
+            if ($functionStart -lt 0) {
+              Write-Host "Optional scanner $($target.Function) is absent; skipping."
+              continue
+            }
 
             $functionEnd = $lines.Count
             for ($i = $functionStart + 1; $i -lt $lines.Count; $i++) {
-              if ($lines[$i] -cmatch '^def ') { $functionEnd = $i; break }
+              if ($lines[$i] -cmatch '^(def |class )') { $functionEnd = $i; break }
             }
 
             $alreadyGuarded = $false
             for ($i = $functionStart + 1; $i -lt $functionEnd; $i++) {
-              if ($lines[$i] -match 'except\s+ModuleNotFoundError') { $alreadyGuarded = $true; break }
+              if ($lines[$i] -match 'except\\s+ModuleNotFoundError') { $alreadyGuarded = $true; break }
             }
             if ($alreadyGuarded) {
               Write-Host "$($target.Function) already handles a missing optional module; leaving it unchanged."
@@ -456,13 +460,16 @@ jobs:
             $importLine = -1
             $indent = ""
             for ($i = $functionStart + 1; $i -lt $functionEnd; $i++) {
-              if ($lines[$i] -cmatch "^([ \t]*)import $($target.Module)(\s|$)") {
+              if ($lines[$i] -cmatch "^([ \\t]*)import $($target.Module)(\\s|$)") {
                 $importLine = $i
-                $indent = [regex]::Match($lines[$i], '^([ \t]*)').Groups[1].Value
+                $indent = [regex]::Match($lines[$i], '^([ \\t]*)').Groups[1].Value
                 break
               }
             }
-            if ($importLine -lt 0) { throw "Could not find import $($target.Module) inside $($target.Function)." }
+            if ($importLine -lt 0) {
+              Write-Host "No direct 'import $($target.Module)' in $($target.Function); no patch needed."
+              continue
+            }
 
             $replacementLines = [string[]]@(
               $indent + "try:",
@@ -478,8 +485,8 @@ jobs:
           [IO.File]::WriteAllText($f, [string]::Join([Environment]::NewLine, $lines), [System.Text.UTF8Encoding]::new($false))
           python -m py_compile $f
           if ($LASTEXITCODE -ne 0) { throw "Patched shader_split.py failed syntax validation." }
-          Write-Host "Optional CASC and Frostbite scanner guards passed Python syntax validation."
-
+          Write-Host "Optional CASC and Frostbite scanner checks passed."
+          
       - name: Compile IPA with Windows-native NXNative toolchain
         id: ipa
         working-directory: nxnative-windows
