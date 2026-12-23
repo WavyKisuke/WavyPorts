@@ -420,8 +420,8 @@ jobs:
         shell: pwsh
         run: |
           $f = "$env:GITHUB_WORKSPACE\nxnative-windows\dm\gfx\tools\shader_split.py"
-          $c = Get-Content -LiteralPath $f -Raw
           if (-not (Test-Path -LiteralPath $f -PathType Leaf)) { throw "Shader scanner file is missing: $f" }
+          $c = Get-Content -LiteralPath $f -Raw
 
           # CASC and Frostbite are optional game-family scanners. Patch only their
           # job-discovery functions; do not alter similarly named shader readers.
