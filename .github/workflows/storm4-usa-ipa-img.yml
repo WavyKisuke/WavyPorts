@@ -540,13 +540,35 @@ jobs:
                   p.wait()
               raise
           build=dest/(title+"_build")
-          required=[build/"extract"/version/"ExeFS"/"main",build/"extract"/version/"ExeFS"/"main.npdm",build/"extract"/version/"RomFS.img"]
-          missing=[str(p) for p in required if not p.is_file() or p.stat().st_size==0]
-          if missing: raise SystemExit("Prepared build missing required files: "+", ".join(missing))
+          # Prepared releases can contain an update folder whose version differs
+          # from the dispatch default. Resolve by the actual extracted file set,
+          # preferring the requested folder and only falling back when unique.
+          candidates=[]
+          for main in build.rglob("ExeFS/main"):
+              version_dir=main.parent.parent
+              npdm=version_dir/"ExeFS"/"main.npdm"
+              romfs=version_dir/"RomFS.img"
+              if main.is_file() and main.stat().st_size and npdm.is_file() and npdm.stat().st_size and romfs.is_file() and romfs.stat().st_size:
+                  candidates.append((version_dir,main,npdm,romfs))
+          preferred=[item for item in candidates if item[0].name==version]
+          if len(preferred)==1:
+              selected=preferred[0]
+          elif len(candidates)==1:
+              selected=candidates[0]
+              print(f"Requested version folder {version!r} not found; using verified prepared folder {selected[0].name!r}.",flush=True)
+          elif not candidates:
+              found=[str(p.relative_to(build)) for p in build.rglob("RomFS.img") if p.is_file()]
+              raise SystemExit(f"No complete prepared ExeFS/main + main.npdm + RomFS.img set found. RomFS candidates: {found[:20]}")
+          else:
+              raise SystemExit("Multiple complete prepared versions found; refusing to guess: "+", ".join(str(x[0].relative_to(build)) for x in candidates))
+          version_dir,main,npdm,romfs=selected
+          version=version_dir.name
+          with open(os.environ["GITHUB_ENV"],"a") as env:
+              env.write(f"STORM4_UPDATE_VERSION={version}\\n")
           aoc=sorted((build/"aoc").glob("*.img"))
           if not aoc: raise SystemExit("Prepared build contains no DLC AOC images.")
           if any(p.stat().st_size<=399 for p in aoc): raise SystemExit("Prepared build contains an empty/placeholder DLC image.")
-          print(f"Restored {build}; main RomFS={required[-1].stat().st_size:,} bytes; DLC images={len(aoc)}",flush=True)
+          print(f"Restored {build}; selected version={version}; main RomFS={romfs.stat().st_size:,} bytes; DLC images={len(aoc)}",flush=True)
           print(f"Free disk after restore: {shutil.disk_usage(dest).free/1024**3:.1f} GiB",flush=True)
           PY
           echo "BUILD_DIR=$RUNNER_TEMP/$GAME_TITLE_ID"_build >> "$GITHUB_ENV"
