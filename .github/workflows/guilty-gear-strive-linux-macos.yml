@@ -112,7 +112,7 @@ jobs:
   build_ipa:
     name: macOS - build iOS IPA
     needs: prepare_img
-    runs-on: xcode-27
+    runs-on: groundbox-macos
     timeout-minutes: 360
 
     steps:
