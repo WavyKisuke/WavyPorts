@@ -265,7 +265,7 @@ static int dec_find(const char *mode) {
             g_dec.lz5 = (lz5_fn)p;
             g_dec.off = (uint64_t)((uint8_t *)p - m->base);
             g_dec.module = m;
-            return;
+            return 1;
         }
 
         uint64_t off = oodle_find(m);
@@ -275,7 +275,7 @@ static int dec_find(const char *mode) {
             g_dec.off = off;
             g_dec.module = m;
             oodle_silence_printf(m, off);
-            return;
+            return 1;
         }
 
         off = lzd_find(m);
@@ -284,7 +284,7 @@ static int dec_find(const char *mode) {
             g_dec.off = off;
             g_dec.module = m;
             oodle_silence_printf(m, off);
-            return;
+            return 1;
         }
     }
     LOG("%s: no LZ5 or Oodle decoder found in any loaded game module (%d modules)", mode, g_nmod);
