@@ -18,11 +18,15 @@ Switch update 1.1.0 (v65536), SDK 8.2.1, NVN API 53.312, `main` build `d3016fc0c
 
 ## Frame rate
 
-Storm 4 must retain its stock 30 fps gameplay cadence. The engine's 30 fps content rate is also used to convert animation and gameplay durations, and the display thread waits for two vertical blanks. An earlier unconditional game-specific patch changed that wait to one vertical blank without scaling the game's internal timing, causing combat, animations and menus to run at roughly double speed. It also could not be disabled by `DM_FPS_TARGET=30`.
+Storm 4 already asks NVN to present on every refresh. The title's display thread separately waits for two vertical blanks because the engine derives its wait from the 30 fps content rate. The same rate byte converts animation and gameplay durations authored in 30 fps units.
 
-That broken `patches.py` has been removed. The build therefore leaves the game's display wait and content-rate timing untouched. Do not force a 60 fps game-code patch or change the game's internal rate until a timing-scaled implementation is separately validated. The host's one-refresh presentation setting is independent of the game's two-blank simulation cadence.
+[`patches.py`](patches.py) selects a one-blank wait both when creating the display and when applying the rate at startup. The content rate stays at 30 so those duration conversions retain their original units. Setting the same wait before the display thread starts also avoids a 2-to-1 transition, which can strand the original counter at one.
 
-The upstream investigation and removal are documented in [discussion #3475](https://github.com/seedds/nxnative/discussions/3475) and upstream commit [1744c29](https://github.com/seedds/nxnative/commit/1744c29).
+Some Scaleform menus miss button presses and directional input with the shorter update. A movie can advance less than one timeline frame and miss the frame's input poll. On pad press, release or repeat, the patch gives the movie at least one 30 fps timeline tick. With no pad event it passes through the measured elapsed time. The rewriter applies the display and input changes together when the four functions match uniquely. The same fingerprints match base 1.0.0 and update 1.1.0.
+
+On an Apple M4 Pro with macOS 27.2.1, update 1.1.0 averaged 59.3 fps across two 300-frame windows of a 1600 × 900 VS Battle in Hidden Leaf Village. Median frame time was 16.67–16.70 ms. A 300-frame sample from the earlier unpatched battle on that Mac averaged 30.0 fps with a 33.26 ms median. The patched match clock moved from 98 to 90 in 8.01 seconds of wall time.
+
+The 60 fps check covered startup, the mode and team menus, stage changes and confirmation, CPU attacks, assists and pausing. The base game's functions were checked by rewriting and disassembly. Base-game gameplay, other modes, complex controls and physical iOS devices remain untested at 60 fps.
 
 ## Mac gameplay
 
