@@ -18,7 +18,7 @@ on:
         description: "Existing prepared Storm 4 release tag in WavyKisuke/Ports (used when Skip Linux is enabled)"
         required: false
         type: string
-        default: ""
+        default: "storm4-51441977680-1"
       update_version:
         description: "Prepared build version folder (used when Skip Linux is enabled)"
         required: false
