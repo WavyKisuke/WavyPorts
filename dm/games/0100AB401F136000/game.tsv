@@ -23,8 +23,10 @@ romfs_marker	RED/Content/Paks/pakchunk0-Switch.pak
 zip_store	.nro:.pak:.ttf:.metallib
 
 # ---- Memory ----
-mem_reserve	0x1028000000
-mem_alias	0x1000000000
+# Keep the profile's 128 MB heap and 256 MB stack, but use an iOS-safe 4.375 GB alias region.
+# iOS may expand this to 16 GB when its increased-memory entitlement is available; Mac builds can set DM_ALIAS_SIZE=64G.
+mem_reserve	0x140000000
+mem_alias	0x118000000
 mem_stack	0x10000000
 app_pool	0xCD500000
 sys_resource	0x5000000
