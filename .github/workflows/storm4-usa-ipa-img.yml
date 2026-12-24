@@ -411,7 +411,7 @@ jobs:
     needs: prepare
     if: ${{ always() && inputs.build_mode != 'img_only' && (needs.prepare.result == 'success' || inputs.build_mode == 'macos_only' || inputs.build_mode == 'ipa_only') }}
     runs-on: groundbox-macos
-    timeout-minutes: 60
+    timeout-minutes: 15
     steps:
       - name: Checkout source
         uses: actions/checkout@v4
