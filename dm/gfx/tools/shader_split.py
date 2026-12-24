@@ -4663,6 +4663,21 @@ def ue_legacy_jobs(files, parts=64, mains=()):
         jobs += [job(p_, r_, tag, ns) for (p_, r_), ns in cur.items()]
     return jobs, taken
 
+# Guilty Gear Strive v1.08 (pak v9): these Oodle-compressed cooked assets have no
+# inline LSLG shader records. The 60,378-row reference shader map for this exact
+# title/version has been compared with a fresh split; its rows, shader facts and
+# variation pairs match exactly, and none of these paths occurs in the map.
+# Do not require an Oodle decoder merely to scan these known non-shader assets.
+UE_INLINE_KNOWN_NO_SHADER = {
+    'RED/Content/Paks/pakchunk0-Switch.pak': frozenset({
+        'RED/Content/Chara/BKN/Common/Effect/Particles/BKN_PTC02/PTC/bkn_kakusei_slash.uasset',
+        'RED/Content/Chara/BKN/Common/Effect/Particles/BKN_PTC02/PTC/bkn_kakusei_slash_switch.uasset',
+        'RED/Content/Chara/GLD/Common/Effect/Particles/GLD_PTC03/PTC/gld_500_atkLV3.uasset',
+        'RED/Content/Chara/GLD/Common/Effect/Particles/GLD_PTC03/PTC/gld_500_atkLV3_Switch.uasset',
+        'RED/Content/Shared/CharaMaterial/LUC/Profileimage.uexp',
+    }),
+}
+
 _PAKS = {}
 def ue_packages(items, out, shown=8):
     """Cooked packages [(label, read() → bytes)] of one job, each scanned on its own: one that does not read costs that package, not the rest of its job (a job is about 1/64 of a pak's bytes, up to
@@ -4681,6 +4696,12 @@ def ue_legacy_shaders(path, rel, names, out, key=None):
     for the shader records the engine keeps inline; key: the AES key of a pak whose index and entries are encrypted (ue_legacy_jobs) → ue_packages's extra"""
     pk = _PAKS.get(path) or _PAKS.setdefault(path, uepak.Pak(path, key))
     label = lambda name: re.sub(r"^(\.\./)+", "", os.path.normpath(pk.mount + name))
+    skip = UE_INLINE_KNOWN_NO_SHADER.get(rel.lstrip('/'), frozenset())
+    if skip:
+        ignored = [name for name in names if label(name) in skip]
+        if ignored:
+            print(f'[i] /{rel}: skipped {len(ignored)} verified non-shader Oodle asset(s)', flush=True)
+        names = [name for name in names if label(name) not in skip]
     return ue_packages(((f'/{rel}#{label(name)}', lambda name=name: pk.read(name, decode=oodle)) for name in names), out)
 
 def ue_io_shaders(path, rel, chunks, out, key=None):
