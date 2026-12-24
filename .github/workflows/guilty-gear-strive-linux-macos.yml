@@ -237,17 +237,17 @@ jobs:
           mkdir -p "$OUT"
           if [ -d "${BUILD_DIR:-}" ]; then
             while IFS= read -r -d '' FILE; do
+              case "$FILE" in
+                */shader_split.log|*/ue_decode_*.log|*/dmsh*build*.log|*/shader_map.tsv|*/shader_facts.tsv|*/shader_pairs.tsv) ;;
+                *) continue ;;
+              esac
               REL="${FILE#"$BUILD_DIR"/}"
               mkdir -p "$OUT/$(dirname "$REL")"
               cp "$FILE" "$OUT/$REL"
-            done < <(find "$BUILD_DIR" -type f \\
-              \\( -name 'shader_split.log' -o -name 'ue_decode_*.log' -o -name '*dmsh*build*.log' \\
-                 -o -name 'shader_map.tsv' -o -name 'shader_facts.tsv' -o -name 'shader_pairs.tsv' \\) -print0)
+            done < <(find "$BUILD_DIR" -type f -print0)
           fi
-          if [ -d "$OUT" ]; then
-            find "$OUT" -type f -maxdepth 8 -print
-            grep -R -E 'shaders:|[0-9,]+ shaders|could not be read|error:' "$OUT" || true
-          fi
+          find "$OUT" -maxdepth 8 -type f -print
+          grep -R -E 'shaders:|[0-9,]+ shaders|could not be read|error:' "$OUT" || true
 
       - name: Upload shader diagnostics
         if: always()
