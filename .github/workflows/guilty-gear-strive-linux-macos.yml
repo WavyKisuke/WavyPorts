@@ -1,0 +1,249 @@
+
+name: Guilty Gear Strive USA - Linux IMG + macOS IPA
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: guilty-gear-strive-usa
+  cancel-in-progress: false
+
+env:
+  GAME_TITLE_ID: "0100AB401F136000"
+  UPDATE_VERSION: "v524288"
+  STORAGE_TAG: "universal-game-50936440830-1"
+  PYTHONUNBUFFERED: "1"
+  DMSH_TARGETS: "ios"
+
+jobs:
+  prepare_img:
+    name: Linux - restore prepared build and create IMG
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Reclaim disk space
+        run: |
+          set -euo pipefail
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo apt-get clean
+          sudo rm -rf /var/lib/apt/lists/*
+          sudo apt-get update
+          sudo apt-get install -y zstd
+          mkdir -p "$RUNNER_TEMP/ggs"
+          df -h "$RUNNER_TEMP"
+
+      - name: Restore prepared build from Ports
+        env:
+          GH_TOKEN: ${{ secrets.HINOKAMI_STORAGE_TOKEN }}
+        run: |
+          set -euo pipefail
+          test -n "$GH_TOKEN" || { echo "::error::Missing HINOKAMI_STORAGE_TOKEN"; exit 1; }
+
+          PARTS="$RUNNER_TEMP/ggs/parts"
+          mkdir -p "$PARTS"
+
+          gh release download "$STORAGE_TAG" \
+            --repo WavyKisuke/Ports \
+            --pattern 'Universal-Game-build.tar.zst.part-*' \
+            --dir "$PARTS"
+
+          shopt -s nullglob
+          FILES=("$PARTS"/Universal-Game-build.tar.zst.part-*)
+          shopt -u nullglob
+
+          test "${#FILES[@]}" -eq 8 || {
+            echo "::error::Expected 8 prepared archive parts; found ${#FILES[@]}"
+            exit 1
+          }
+
+          cat "${FILES[@]}" | zstd -d -c | tar -xf - -C "$RUNNER_TEMP/ggs"
+
+          BUILD="$RUNNER_TEMP/ggs/${GAME_TITLE_ID}_build"
+          IMG="$BUILD/extract/$UPDATE_VERSION/RomFS.img"
+
+          test -s "$IMG" || {
+            echo "::error::Prepared Guilty Gear Strive RomFS.img is missing"
+            exit 1
+          }
+
+          echo "Restored prepared build:"
+          du -sh "$BUILD"
+          ls -lh "$IMG"
+
+      - name: Prepare IMG artifact
+        run: |
+          set -euo pipefail
+          BUILD="$RUNNER_TEMP/ggs/${GAME_TITLE_ID}_build"
+          OUT="$RUNNER_TEMP/output/Guilty-Gear-Strive-USA-IMG"
+
+          mkdir -p "$OUT"
+          cp "$BUILD/extract/$UPDATE_VERSION/RomFS.img" "$OUT/RomFS.img"
+
+          {
+            echo "Game: Guilty Gear Strive USA"
+            echo "Title ID: $GAME_TITLE_ID"
+            echo "Version: $UPDATE_VERSION"
+            sha256sum "$OUT/RomFS.img"
+          } > "$OUT/SHA256SUMS.txt"
+
+          test -s "$OUT/RomFS.img"
+
+      - name: Upload IMG
+        uses: actions/upload-artifact@v4
+        with:
+          name: Guilty-Gear-Strive-USA-IMG
+          path: ${{ runner.temp }}/output/Guilty-Gear-Strive-USA-IMG/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 90
+
+  build_ipa:
+    name: macOS - build iOS IPA
+    needs: prepare_img
+    runs-on: xcode-27
+    timeout-minutes: 360
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Reclaim macOS disk space
+        run: |
+          set -euo pipefail
+          ACTIVE="$(cd "$(xcode-select -p)" && pwd -P)"
+
+          shopt -s nullglob
+          for APP in /Applications/Xcode*.app; do
+            [ -d "$APP/Contents/Developer" ] || continue
+            APP_DEV="$(cd "$APP/Contents/Developer" && pwd -P)"
+            if [ "$APP_DEV" != "$ACTIVE" ]; then
+              sudo rm -rf "$APP"
+            fi
+          done
+          shopt -u nullglob
+
+          sudo rm -rf \
+            "$HOME/Library/Developer/Xcode/DerivedData" \
+            "$HOME/Library/Developer/Xcode/Archives" \
+            "$HOME/Library/Developer/CoreSimulator" \
+            "$HOME/Library/Caches/org.swift.swiftpm" \
+            "$HOME/Library/Caches/Homebrew" \
+            "$HOME/Library/Caches/pip" \
+            "/usr/local/lib/android"
+
+          brew cleanup -s || true
+          df -h "$RUNNER_TEMP"
+
+      - name: Verify Xcode and Metal
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          xcodebuild -showsdks
+          xcodebuild -downloadComponent MetalToolchain
+
+      - name: Install IPA dependencies
+        run: |
+          set -euo pipefail
+          brew install python@3.12 xcodegen zstd glslang
+
+          BASE_PY="$(brew --prefix python@3.12)/bin/python3.12"
+          "$BASE_PY" -m venv "$RUNNER_TEMP/ggs-venv"
+          PY="$RUNNER_TEMP/ggs-venv/bin/python"
+
+          "$PY" -m pip install --no-cache-dir --upgrade pip
+          "$PY" -m pip install --no-cache-dir \
+            lz4 "capstone>=5,<6" fonttools nsz zbic \
+            "backports.zstd; python_version < '3.14'"
+
+          echo "PYTHON_BIN=$PY" >> "$GITHUB_ENV"
+
+      - name: Restore prepared build from Ports
+        env:
+          GH_TOKEN: ${{ secrets.HINOKAMI_STORAGE_TOKEN }}
+        run: |
+          set -euo pipefail
+          test -n "$GH_TOKEN" || { echo "::error::Missing HINOKAMI_STORAGE_TOKEN"; exit 1; }
+
+          PARTS="$RUNNER_TEMP/ggs-parts"
+          mkdir -p "$PARTS"
+
+          gh release download "$STORAGE_TAG" \
+            --repo WavyKisuke/Ports \
+            --pattern 'Universal-Game-build.tar.zst.part-*' \
+            --dir "$PARTS"
+
+          shopt -s nullglob
+          FILES=("$PARTS"/Universal-Game-build.tar.zst.part-*)
+          shopt -u nullglob
+
+          test "${#FILES[@]}" -eq 8 || {
+            echo "::error::Expected 8 prepared archive parts; found ${#FILES[@]}"
+            exit 1
+          }
+
+          cat "${FILES[@]}" | zstd -d -c | tar -xf - -C "$RUNNER_TEMP"
+
+          rm -rf "$PARTS"
+
+          BUILD="$RUNNER_TEMP/${GAME_TITLE_ID}_build"
+          test -s "$BUILD/extract/$UPDATE_VERSION/RomFS.img" || {
+            echo "::error::Prepared RomFS.img missing"
+            exit 1
+          }
+          test -s "$BUILD/extract/$UPDATE_VERSION/ExeFS/main" || {
+            echo "::error::Prepared ExeFS/main missing"
+            exit 1
+          }
+
+          echo "BUILD_DIR=$BUILD" >> "$GITHUB_ENV"
+          du -sh "$BUILD"
+          df -h "$RUNNER_TEMP"
+
+      - name: Build Guilty Gear Strive USA IPA
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/output"
+
+          "$PYTHON_BIN" scripts/build_ipa_from_nsp.py "$BUILD_DIR" \
+            --title-id "$GAME_TITLE_ID" \
+            --package "$UPDATE_VERSION" \
+            --platform ios \
+            --gpu none \
+            --allow-other-metal \
+            --romfs separate \
+            --keep-extracted \
+            --out "$RUNNER_TEMP/output/Guilty-Gear-Strive-USA.ipa" \
+            --progress lines
+
+      - name: Verify IPA
+        run: |
+          set -euo pipefail
+          IPA="$RUNNER_TEMP/output/Guilty-Gear-Strive-USA.ipa"
+          test -s "$IPA"
+          unzip -t "$IPA" | tail -3
+          shasum -a 256 "$IPA"
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: Guilty-Gear-Strive-USA-IPA
+          path: ${{ runner.temp }}/output/Guilty-Gear-Strive-USA.ipa
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 90
+
+      - name: Final disk report
+        if: always()
+        run: df -h "$RUNNER_TEMP"
