@@ -564,7 +564,7 @@ jobs:
           version_dir,main,npdm,romfs=selected
           version=version_dir.name
           with open(os.environ["GITHUB_ENV"],"a") as env:
-              env.write(f"STORM4_UPDATE_VERSION={version}\\n")
+              env.write(f"STORM4_UPDATE_VERSION={version}\n")
           aoc=sorted((build/"aoc").glob("*.img"))
           if not aoc: raise SystemExit("Prepared build contains no DLC AOC images.")
           if any(p.stat().st_size<=399 for p in aoc): raise SystemExit("Prepared build contains an empty/placeholder DLC image.")
