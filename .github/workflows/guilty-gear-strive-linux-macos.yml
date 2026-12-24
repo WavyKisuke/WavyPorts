@@ -17,6 +17,8 @@ env:
   STORAGE_TAG: "universal-game-50936440830-1"
   PYTHONUNBUFFERED: "1"
   DMSH_TARGETS: "ios"
+  # shader_split.py and dmsh_build.py can otherwise spawn too many workers on hosted runners.
+  J: "2"
 
 jobs:
   prepare_img:
@@ -226,6 +228,36 @@ jobs:
             --keep-extracted \
             --out "$RUNNER_TEMP/output/Guilty-Gear-Strive-USA.ipa" \
             --progress lines
+
+      - name: Collect shader diagnostics
+        if: always()
+        run: |
+          set -euo pipefail
+          OUT="$RUNNER_TEMP/output/Guilty-Gear-Strive-USA-Diagnostics"
+          mkdir -p "$OUT"
+          if [ -d "${BUILD_DIR:-}" ]; then
+            while IFS= read -r -d '' FILE; do
+              REL="${FILE#"$BUILD_DIR"/}"
+              mkdir -p "$OUT/$(dirname "$REL")"
+              cp "$FILE" "$OUT/$REL"
+            done < <(find "$BUILD_DIR" -type f \\
+              \\( -name 'shader_split.log' -o -name 'ue_decode_*.log' -o -name '*dmsh*build*.log' \\
+                 -o -name 'shader_map.tsv' -o -name 'shader_facts.tsv' -o -name 'shader_pairs.tsv' \\) -print0)
+          fi
+          if [ -d "$OUT" ]; then
+            find "$OUT" -type f -maxdepth 8 -print
+            grep -R -E 'shaders:|[0-9,]+ shaders|could not be read|error:' "$OUT" || true
+          fi
+
+      - name: Upload shader diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Guilty-Gear-Strive-USA-Shader-Diagnostics
+          path: ${{ runner.temp }}/output/Guilty-Gear-Strive-USA-Diagnostics/
+          if-no-files-found: warn
+          compression-level: 6
+          retention-days: 90
 
       - name: Verify IPA
         run: |
