@@ -1,0 +1,650 @@
+name: Naruto Storm 4 US - Linux extraction + macOS IPA and IMG
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_mode:
+        description: "Choose full IPA+IMG build, IPA only from an existing Ports build (macOS only), reuse a prepared build for IPA+IMG, or produce only the matching IMG on Linux"
+        required: true
+        type: choice
+        options:
+          - full_pipeline
+          - ipa_only
+          - macos_only
+          - img_only
+        default: full_pipeline
+      ports_release_tag:
+        description: "Existing prepared Storm 4 release tag in WavyKisuke/Ports (used when Skip Linux is enabled)"
+        required: false
+        type: string
+        default: "storm4-51441977680-1"
+      update_version:
+        description: "Prepared build version folder (used when Skip Linux is enabled)"
+        required: false
+        type: string
+        default: "v131072"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: storm4-us-ipa-img
+  cancel-in-progress: false
+
+env:
+  GAME_TITLE_ID: "010084D00CF5E000"
+  GOOGLE_DRIVE_FOLDER_URL: "https://drive.google.com/drive/folders/1A7k-sk_aAvZ6GTHwXSrlP1evesqTVRMD"
+  STORM4_UPDATE_ARCHIVE_URL: "https://fs8.buffdrive.xyz/3qs/NARUTOSHIPPUDENULTIMATENINJASTORM4ROADTOBORUTO-Update1.2.0-NSP-Romsim.com.rar?download_token=56bd89350882f2c8f7406714d076e06ae4034a8ae5519098a64de1f513c74682"
+  PYTHONUNBUFFERED: "1"
+  DMSH_TARGETS: "ios"
+  DM_NVN_GL_CAPTURE: "1"
+
+jobs:
+  prepare:
+    name: Linux - download, merge, extract and publish prepared build
+    if: ${{ inputs.build_mode != 'ipa_only' && inputs.build_mode != 'macos_only' && inputs.build_mode != 'img_only' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    outputs:
+      storage_tag: ${{ steps.publish.outputs.storage_tag }}
+      update_version: ${{ steps.extract.outputs.update_version }}
+    env:
+      STORM4_DOWNLOAD_WORKERS: "4"
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Reclaim Linux runner disk space and preflight
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "=== Disk before cleanup ==="
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/powershell /usr/local/share/chromium
+          if command -v docker >/dev/null 2>&1; then
+            sudo docker image prune --all --force || true
+            sudo docker builder prune --all --force || true
+          fi
+          sudo apt-get clean
+          sudo rm -rf /var/lib/apt/lists/*
+          sudo mkdir -p /mnt/work
+          sudo chown "$USER":"$USER" /mnt/work
+          df -h /mnt/work
+          FREE="$(df -B1 /mnt/work | awk 'NR==2 {print $4}')"
+          GIB="$(awk -v b="$FREE" 'BEGIN {printf "%.1f", b/1024/1024/1024}')"
+          echo "Free Linux workspace: $GIB GiB"
+          if [ "$FREE" -lt $((35 * 1024 * 1024 * 1024)) ]; then
+            echo "::error::At least 35 GiB free is required before downloading Storm 4."
+            exit 1
+          fi
+
+      - name: Install Linux extraction prerequisites
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install --yes clang zlib1g-dev zstd curl 7zip
+          # Ubuntu runner images may expose 7-Zip as 7zz or 7z depending on package.
+          if ! command -v 7zz >/dev/null 2>&1 && ! command -v 7z >/dev/null 2>&1 && ! command -v 7za >/dev/null 2>&1; then
+            sudo apt-get install --yes p7zip-full
+          fi
+          SEVEN_ZIP="$(command -v 7zz || command -v 7z || command -v 7za || true)"
+          if [ -z "$SEVEN_ZIP" ]; then
+            echo "::error::No 7-Zip executable found after installing 7zip and p7zip-full."
+            dpkg -l | grep -Ei '7zip|p7zip' || true
+            exit 1
+          fi
+          echo "Using archive extractor: $SEVEN_ZIP"
+          "$SEVEN_ZIP" | head -n 2 || true
+          echo "STORM4_7ZIP=$SEVEN_ZIP" >> "$GITHUB_ENV"
+          dotnet --info || true
+
+      - name: Set up .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Compile and verify Linux nx_extract
+        shell: bash
+        run: |
+          set -euo pipefail
+          OUT="$RUNNER_TEMP/nx-extract-linux"
+          mkdir -p "$OUT"
+          dotnet publish dm/tools/nx_extract/nx_extract.csproj --configuration Release --runtime linux-x64 --self-contained true --output "$OUT"
+          EXPECTED="$(python3 - <<'PY'
+          import hashlib
+          from pathlib import Path
+          p=Path("dm/tools/nx_extract")
+          print(hashlib.sha256((p/"Program.cs").read_bytes()+(p/"nx_extract.csproj").read_bytes()).hexdigest()[:16])
+          PY
+          )"
+          ACTUAL="$("$OUT/nx_extract" --source-sha)"
+          echo "Expected source fingerprint: $EXPECTED"
+          echo "Compiled tool fingerprint: $ACTUAL"
+          test "$EXPECTED" = "$ACTUAL"
+          chmod +x "$OUT/nx_extract"
+          echo "NX_EXTRACT=$OUT/nx_extract" >> "$GITHUB_ENV"
+
+      - name: Install staging tools
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/storm4-venv"
+          "$RUNNER_TEMP/storm4-venv/bin/python" -m pip install --no-cache-dir --upgrade pip
+          "$RUNNER_TEMP/storm4-venv/bin/python" -m pip install --no-cache-dir google-api-python-client google-auth
+          echo "STORM4_PY=$RUNNER_TEMP/storm4-venv/bin/python" >> "$GITHUB_ENV"
+
+      - name: Write prod.keys for Linux extraction
+        env:
+          PROD_KEYS: ${{ secrets.PROD_KEYS }}
+        run: |
+          set -euo pipefail
+          test -n "$PROD_KEYS" || { echo "::error::Missing PROD_KEYS secret"; exit 1; }
+          mkdir -p "$RUNNER_TEMP/storm4-secret"
+          printf '%s' "$PROD_KEYS" > "$RUNNER_TEMP/storm4-secret/prod.keys"
+          chmod 600 "$RUNNER_TEMP/storm4-secret/prod.keys"
+          echo "PROD_KEYS_FILE=$RUNNER_TEMP/storm4-secret/prod.keys" >> "$GITHUB_ENV"
+
+      - name: Configure Google Drive service-account credentials
+        env:
+          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$GOOGLE_SERVICE_ACCOUNT_JSON" || { echo "::error::Missing GOOGLE_SERVICE_ACCOUNT_JSON secret"; exit 1; }
+          printf '%s' "$GOOGLE_SERVICE_ACCOUNT_JSON" > "$RUNNER_TEMP/storm4-secret/google-service-account.json"
+          chmod 600 "$RUNNER_TEMP/storm4-secret/google-service-account.json"
+          python3 -m json.tool "$RUNNER_TEMP/storm4-secret/google-service-account.json" >/dev/null
+          ACCOUNT="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["client_email"])' "$RUNNER_TEMP/storm4-secret/google-service-account.json")"
+          echo "Google Drive service account: $ACCOUNT"
+          test "$ACCOUNT" = "batman-ports@uchiha-ports-0698.iam.gserviceaccount.com" || { echo "::error::Service-account JSON does not match the expected Drive account"; exit 1; }
+          echo "GOOGLE_SERVICE_ACCOUNT_FILE=$RUNNER_TEMP/storm4-secret/google-service-account.json" >> "$GITHUB_ENV"
+
+      - name: Download Storm 4 DLC archive from Ports123
+        env:
+          GH_TOKEN: ${{ secrets.HINOKAMI_STORAGE_TOKEN }}
+        run: |
+          set -euo pipefail
+          test -n "$GH_TOKEN" || { echo "::error::Missing HINOKAMI_STORAGE_TOKEN secret"; exit 1; }
+          mkdir -p "$RUNNER_TEMP/storm4-dlc-download"
+          gh release download Ports123 --repo WavyKisuke/Ports \
+            --pattern 'NARUTO.SHIPPUDEN.ULTIMATE.NINJA.STORM.4.ROAD.TO.BORUTO.NSP.US.2.DLC.rar' \
+            --dir "$RUNNER_TEMP/storm4-dlc-download"
+          DLC="$RUNNER_TEMP/storm4-dlc-download/NARUTO.SHIPPUDEN.ULTIMATE.NINJA.STORM.4.ROAD.TO.BORUTO.NSP.US.2.DLC.rar"
+          test -s "$DLC"
+          echo "STORM4_DLC_ARCHIVE=$DLC" >> "$GITHUB_ENV"
+
+      - name: Download and reassemble base, update and DLC packages (2 parallel authenticated Drive downloads with retries)
+        timeout-minutes: 180
+        env:
+          GOOGLE_SERVICE_ACCOUNT_FILE: ${{ runner.temp }}/storm4-secret/google-service-account.json
+        run: |
+          set -euo pipefail
+          "$STORM4_PY" scripts/stage_storm4_inputs.py
+          echo "=== Verified staged packages ==="
+          ls -lh "$RUNNER_TEMP/storm4-input"
+          df -h "$RUNNER_TEMP"
+
+      - name: Extract updated game and DLC on Linux
+        id: extract
+        shell: bash
+        run: |
+          set -euo pipefail
+          INPUT="$RUNNER_TEMP/storm4-input"
+          BUILD="/mnt/work/$GAME_TITLE_ID"_build
+          mkdir -p "$BUILD/extract"
+          BASE="$(find "$INPUT" -maxdepth 1 -type f -name 'Storm4-US-base.*' | head -n 1)"
+          UPDATE="$(find "$INPUT" -maxdepth 1 -type f -name 'Storm4-US-update-1.2.0.*' | head -n 1)"
+          test -s "$BASE"
+          test -s "$UPDATE"
+          "$NX_EXTRACT" "$INPUT/prod.keys" --contents "$BASE" "$UPDATE" | tee "$RUNNER_TEMP/storm4-package-contents.txt"
+          VERSION="$(python3 - "$RUNNER_TEMP/storm4-package-contents.txt" "$GAME_TITLE_ID" <<'PY'
+          import re,sys
+          text=open(sys.argv[1],encoding="utf-8",errors="replace").read()
+          app=sys.argv[2].lower()
+          wanted=f"{int(app,16)+0x800:016x}"
+          versions=[]
+          for m in re.finditer(r"(?im)^content\s+Patch\s+([0-9a-f]{16})\s+(\d+)\s*$",text):
+              tid,version=m.group(1).lower(),int(m.group(2))
+              if tid == wanted: versions.append(version)
+          if not versions: raise SystemExit("Could not read Storm 4 update version from nx_extract --contents output.")
+          print("v"+str(max(versions)))
+          PY
+          )"
+          VERSION_DIR="$BUILD/extract/$VERSION"
+          mkdir -p "$VERSION_DIR"
+          "$NX_EXTRACT" "$INPUT/prod.keys" "$BASE" "$UPDATE" "$VERSION_DIR" --app "$GAME_TITLE_ID" --romfs-image
+          for required in ExeFS/main ExeFS/main.npdm RomFS.img control.nacp; do
+            test -s "$VERSION_DIR/$required" || { echo "::error::Missing extracted $required"; exit 1; }
+          done
+          echo "Prepared updated game: $VERSION"
+          du -sh "$BUILD" "$VERSION_DIR/RomFS.img"
+          sha256sum "$VERSION_DIR/RomFS.img"
+
+          AOC_DIR="$BUILD/aoc"
+          mkdir -p "$AOC_DIR"
+          mapfile -t DLC_PACKAGES < <(find "$INPUT" -maxdepth 1 -type f -name 'Storm4-US-DLC-*' | sort)
+          test "${#DLC_PACKAGES[@]}" -gt 0 || { echo "::error::No Storm 4 DLC packages were staged"; exit 1; }
+          "$NX_EXTRACT" "$INPUT/prod.keys" --contents "${DLC_PACKAGES[@]}" | tee "$RUNNER_TEMP/storm4-dlc-contents.txt"
+          python3 - "$NX_EXTRACT" "$INPUT/prod.keys" "$RUNNER_TEMP/storm4-dlc-contents.txt" "$AOC_DIR" "$GAME_TITLE_ID" "${DLC_PACKAGES[@]}" <<'PY'
+          import hashlib,pathlib,re,subprocess,sys
+          nx,keys,report,out,base,*packages=sys.argv[1:]
+          out=pathlib.Path(out); text=pathlib.Path(report).read_text(errors="replace")
+          app=int(base,16); aoc_base=(app & ~0xfff)+0x1000
+          ids=sorted(set(re.findall(r"(?im)^content\s+AddOnContent\s+([0-9a-f]{16})\s+\d+\s*$",text)))
+          if not ids: raise SystemExit("No AddOnContent title IDs found in Storm 4 DLC packages.")
+          seen=set(); hashes={}
+          for tid in ids:
+              index=int(tid,16)-aoc_base
+              if not 0 < index <= 2000: raise SystemExit(f"DLC title ID {tid} is outside the expected Storm 4 AOC range.")
+              if index in seen: raise SystemExit(f"Duplicate DLC AOC index {index}")
+              seen.add(index)
+              matches=[]
+              for package in packages:
+                  check=subprocess.run([nx,keys,"--contents",package],text=True,capture_output=True)
+                  if check.returncode: raise SystemExit(check.stderr or check.stdout)
+                  if re.search(r"(?im)^content\s+AddOnContent\s+"+tid+r"\s+\d+\s*$",check.stdout+check.stderr):
+                      matches.append(package)
+              if len(matches)!=1: raise SystemExit(f"Expected one DLC package for {tid}; found {len(matches)}")
+              image=out/f"{index}.img"
+              print(f"Extracting DLC {tid} from {pathlib.Path(matches[0]).name} -> {image}",flush=True)
+              result=subprocess.run([nx,keys,"--aoc",matches[0],str(image),tid,"--romfs-image"])
+              if result.returncode or not image.is_file() or image.stat().st_size<=399:
+                  raise SystemExit(f"DLC extraction failed or produced an empty image for {tid}")
+              h=hashlib.sha256()
+              with image.open("rb") as stream:
+                  for chunk in iter(lambda: stream.read(8*1024*1024), b""):
+                      h.update(chunk)
+              digest=h.hexdigest()
+              if digest in hashes: raise SystemExit(f"DLC image {image.name} duplicates {hashes[digest]}")
+              hashes[digest]=image.name
+          print(f"Validated {len(seen)} unique non-empty DLC images.",flush=True)
+          PY
+          echo "update_version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "STORM4_UPDATE_VERSION=$VERSION" >> "$GITHUB_ENV"
+          du -sh "$BUILD" "$AOC_DIR"
+          df -h /mnt/work
+
+      - name: Publish prepared Linux build to private Ports release
+        id: publish
+        env:
+          GH_TOKEN: ${{ secrets.HINOKAMI_STORAGE_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$GH_TOKEN" || { echo "::error::Missing HINOKAMI_STORAGE_TOKEN secret"; exit 1; }
+          BUILD="/mnt/work/$GAME_TITLE_ID"_build
+          TAG="storm4-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          ARCHIVE="$RUNNER_TEMP/Storm4-build.tar.zst"
+          tar -C /mnt/work -cf - "$GAME_TITLE_ID"_build | zstd -T0 -3 -o "$ARCHIVE"
+          split -b 1800m "$ARCHIVE" "$RUNNER_TEMP/Storm4-build.tar.zst.part-"
+          ls -lh "$ARCHIVE" "$RUNNER_TEMP"/Storm4-build.tar.zst.part-*
+          gh release create "$TAG" "$RUNNER_TEMP"/Storm4-build.tar.zst.part-* --repo WavyKisuke/Ports \
+            --title "Storm 4 US prepared build $GITHUB_RUN_ID" \
+            --notes "Linux extraction of Storm 4 US base + update 1.2.0 + DLC for WavyPorts workflow run $GITHUB_RUN_ID."
+          echo "storage_tag=$TAG" >> "$GITHUB_OUTPUT"
+          rm -f "$ARCHIVE"
+          df -h /mnt/work
+
+      - name: Upload Linux preparation diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Storm4-Linux-preparation-diagnostics
+          path: |
+            ${{ runner.temp }}/storm4-package-contents.txt
+            ${{ runner.temp }}/storm4-dlc-contents.txt
+          if-no-files-found: ignore
+          retention-days: 30
+
+      - name: Clean Linux temporary source packages
+        if: always()
+        run: |
+          rm -rf "$RUNNER_TEMP/storm4-input" "$RUNNER_TEMP/storm4-venv" "$RUNNER_TEMP/storm4-secret" "$RUNNER_TEMP/storm4-dlc-download" "$RUNNER_TEMP/nx-extract-linux"
+          df -h /mnt/work
+
+  build_img_linux:
+    name: Linux - restore prepared build and publish matching IMG only
+    needs: prepare
+    if: ${{ always() && inputs.build_mode == 'img_only' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - name: Reclaim Linux runner disk space and preflight
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "=== Disk before cleanup ==="
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/powershell /usr/local/share/chromium
+          sudo apt-get clean
+          sudo rm -rf /var/lib/apt/lists/*
+          sudo mkdir -p /mnt/work
+          sudo chown "$USER":"$USER" /mnt/work
+          sudo apt-get update
+          sudo apt-get install --yes zstd
+          df -h /mnt/work
+          FREE="$(df -B1 /mnt/work | awk 'NR==2 {print $4}')"
+          GIB="$(awk -v b="$FREE" 'BEGIN {printf "%.1f", b/1024/1024/1024}')"
+          echo "Free Linux workspace: $GIB GiB"
+          if [ "$FREE" -lt $((35 * 1024 * 1024 * 1024)) ]; then
+            echo "::error::At least 35 GiB free is required to restore the prepared Storm 4 build."
+            exit 1
+          fi
+
+      - name: Restore the exact prepared build from Ports
+        env:
+          GH_TOKEN: ${{ secrets.HINOKAMI_STORAGE_TOKEN }}
+          STORAGE_TAG: ${{ inputs.ports_release_tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$GH_TOKEN" || { echo "::error::Missing HINOKAMI_STORAGE_TOKEN secret"; exit 1; }
+          test -n "$STORAGE_TAG" || { echo "::error::Missing prepared Ports release tag"; exit 1; }
+          PARTS="/mnt/work/storm4-archive-parts"
+          mkdir -p "$PARTS"
+          gh release download "$STORAGE_TAG" --repo WavyKisuke/Ports \
+            --pattern 'Storm4-build.tar.zst.part-*' --dir "$PARTS"
+          shopt -s nullglob
+          ASSETS=("$PARTS"/Storm4-build.tar.zst.part-*)
+          shopt -u nullglob
+          test "${#ASSETS[@]}" -gt 0 || { echo "::error::No prepared archive parts found in Ports"; exit 1; }
+          printf 'Found %s prepared archive parts\n' "${#ASSETS[@]}"
+          ls -lh "${ASSETS[@]}"
+          cat "${ASSETS[@]}" | zstd -d -c | tar -xf - -C /mnt/work
+          BUILD="/mnt/work/${GAME_TITLE_ID}_build"
+          VERSION_DIR="$BUILD/extract/${{ inputs.update_version }}"
+          test -s "$VERSION_DIR/RomFS.img" || { echo "::error::Prepared main RomFS.img is missing"; exit 1; }
+          test -d "$BUILD/aoc" || { echo "::error::Prepared DLC AOC directory is missing"; exit 1; }
+          mapfile -t AOC_IMAGES < <(find "$BUILD/aoc" -maxdepth 1 -type f -name '*.img' -size +399c | sort)
+          test "${#AOC_IMAGES[@]}" -gt 0 || { echo "::error::No valid prepared DLC AOC images found"; exit 1; }
+          echo "Restored main RomFS and ${#AOC_IMAGES[@]} DLC images from $STORAGE_TAG."
+          du -sh "$BUILD"
+          df -h /mnt/work
+
+      - name: Collect and checksum matching RomFS IMG files
+        shell: bash
+        env:
+          UPDATE_VERSION: ${{ inputs.update_version }}
+        run: |
+          set -euo pipefail
+          BUILD="/mnt/work/${GAME_TITLE_ID}_build"
+          OUT="/mnt/work/Storm4-US-RomFS-IMG"
+          mkdir -p "$OUT/aoc"
+          ln "$BUILD/extract/$UPDATE_VERSION/RomFS.img" "$OUT/RomFS.img"
+          count=0
+          while IFS= read -r -d '' f; do
+            ln "$f" "$OUT/aoc/$(basename "$f")"
+            count=$((count+1))
+          done < <(find "$BUILD/aoc" -maxdepth 1 -type f -name '*.img' -size +399c -print0 | sort -z)
+          test "$count" -gt 0 || { echo "::error::No DLC AOC images were collected"; exit 1; }
+          {
+            echo "Game title ID: $GAME_TITLE_ID"
+            echo "Update version: $UPDATE_VERSION"
+            echo "Prepared on: Linux; restored from existing Ports build"
+            echo "DLC image count: $count"
+            cd "$OUT"
+            sha256sum RomFS.img aoc/*.img
+          } > "$OUT/SHA256SUMS.txt"
+          echo "Collected main RomFS and $count DLC images."
+          du -sh "$OUT"
+          ls -lh "$OUT" "$OUT/aoc"
+
+      - name: Upload matching Storm 4 RomFS IMG artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Naruto-Storm-4-US-Update-1.2.0-DLC-RomFS-IMG-Linux
+          path: /mnt/work/Storm4-US-RomFS-IMG/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 90
+
+      - name: Clean Linux IMG-only temporary files
+        if: always()
+        run: |
+          rm -rf /mnt/work/storm4-archive-parts "/mnt/work/${GAME_TITLE_ID}_build" /mnt/work/Storm4-US-RomFS-IMG
+          df -h /mnt/work
+
+  build_macos:
+    name: macOS - build IPA and/or matching RomFS IMG
+    needs: prepare
+    if: ${{ always() && inputs.build_mode != 'img_only' && (needs.prepare.result == 'success' || inputs.build_mode == 'macos_only' || inputs.build_mode == 'ipa_only') }}
+    runs-on: groundbox-macos
+    timeout-minutes: 60
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Reclaim macOS runner disk space
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "=== Disk before cleanup ==="
+          df -h /
+          ACTIVE_DEVELOPER="$(cd "$(xcode-select -p)" && pwd -P)"
+          shopt -s nullglob
+          for APP in /Applications/Xcode*.app; do
+            [ -d "$APP/Contents/Developer" ] || continue
+            APP_DEVELOPER="$(cd "$APP/Contents/Developer" && pwd -P)"
+            if [ "$APP_DEVELOPER" != "$ACTIVE_DEVELOPER" ]; then sudo rm -rf "$APP"; fi
+          done
+          shopt -u nullglob
+          sudo rm -rf "$HOME/Library/Developer/Xcode/DerivedData" "$HOME/Library/Developer/Xcode/Archives" "$HOME/Library/Developer/Xcode/iOS DeviceSupport" "$HOME/Library/Developer/Xcode/DocumentationCache" "$HOME/Library/Developer/CoreSimulator" "$HOME/Library/Caches/org.swift.swiftpm" "$HOME/Library/Caches/Homebrew" "$HOME/Library/Caches/pip" "$HOME/Library/Caches/CocoaPods" "$HOME/.npm/_cacache" "$HOME/.cache" "/Library/Developer/CoreSimulator/Profiles/Runtimes" "/Library/Developer/CoreSimulator/Caches" "/usr/local/lib/android" "/usr/local/share/chromium" "/usr/local/share/powershell" || true
+          xcrun simctl delete unavailable 2>/dev/null || true
+          brew cleanup -s 2>/dev/null || true
+          echo "=== Largest remaining top-level directories ==="
+          du -xhd 1 "$HOME/Library" /Applications /usr/local 2>/dev/null | sort -h | tail -25 || true
+          echo "=== Disk after cleanup ==="
+          df -h "$RUNNER_TEMP"
+          FREE_KB="$(df -Pk "$RUNNER_TEMP" | awk 'NR==2 {print $4}')"
+          FREE="$((FREE_KB * 1024))"
+          GIB="$(awk -v b="$FREE" 'BEGIN {printf "%.1f", b/1024/1024/1024}')"
+          echo "Free macOS workspace after cleanup: $GIB GiB"
+          if [ "$FREE" -lt $((40 * 1024 * 1024 * 1024)) ]; then
+            echo "::error::At least 40 GiB free is required on macOS before restoring/building Storm 4."
+            exit 1
+          fi
+
+      - name: Verify Xcode and Metal toolchain
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          xcodebuild -showsdks
+          xcodebuild -downloadComponent MetalToolchain
+          xcrun -sdk iphoneos metal --version
+          xcrun -sdk iphoneos metallib --version
+
+      - name: Install macOS IPA dependencies
+        run: |
+          set -euo pipefail
+          brew install python@3.12 xcodegen zstd glslang
+          BASE_PY="$(brew --prefix python@3.12)/bin/python3.12"
+          "$BASE_PY" -m venv "$RUNNER_TEMP/storm4-venv"
+          PY="$RUNNER_TEMP/storm4-venv/bin/python"
+          "$PY" -m pip install --no-cache-dir --upgrade pip
+          "$PY" -m pip install --no-cache-dir lz4 "capstone>=5,<6" fonttools nsz zbic "backports.zstd; python_version < '3.14'"
+          "$PY" -m pip cache purge || true
+          brew cleanup -s || true
+          echo "PYTHON_BIN=$PY" >> "$GITHUB_ENV"
+
+      - name: Resolve and stream prepared build from Ports
+        id: restore
+        env:
+          GH_TOKEN: ${{ secrets.HINOKAMI_STORAGE_TOKEN }}
+          STORAGE_TAG: ${{ (inputs.build_mode == 'ipa_only' || inputs.build_mode == 'macos_only' || inputs.build_mode == 'img_only') && inputs.ports_release_tag || needs.prepare.outputs.storage_tag }}
+          UPDATE_VERSION: ${{ (inputs.build_mode == 'ipa_only' || inputs.build_mode == 'macos_only' || inputs.build_mode == 'img_only') && inputs.update_version || needs.prepare.outputs.update_version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$GH_TOKEN" || { echo "::error::Missing HINOKAMI_STORAGE_TOKEN secret"; exit 1; }
+          test -n "$STORAGE_TAG" || { echo "::error::Linux job did not publish a prepared Ports release tag"; exit 1; }
+          RELEASE_JSON="$RUNNER_TEMP/storm4-release.json"
+          gh api "repos/WavyKisuke/Ports/releases/tags/$STORAGE_TAG" > "$RELEASE_JSON"
+          python3 - "$RELEASE_JSON" "$RUNNER_TEMP" "$GAME_TITLE_ID" "$UPDATE_VERSION" <<'PY'
+          import json,os,pathlib,shutil,subprocess,sys
+          release_file=pathlib.Path(sys.argv[1]); dest=pathlib.Path(sys.argv[2]); title=sys.argv[3]; version=sys.argv[4]
+          release=json.loads(release_file.read_text())
+          assets=sorted((a for a in release.get("assets",[]) if a.get("name","").startswith("Storm4-build.tar.zst.part-")),key=lambda a:a["name"])
+          if not assets: raise SystemExit(f"No Storm4 archive parts found in Ports release {release.get('tag_name')}")
+          if len({a["name"] for a in assets})!=len(assets): raise SystemExit("Duplicate Storm4 archive part names")
+          if any(int(a.get("size") or 0)<=0 for a in assets): raise SystemExit("Invalid empty Storm4 archive part")
+          free=shutil.disk_usage(dest).free; need=40*1024**3
+          print(f"Prepared release {release.get('tag_name')}: {len(assets)} parts; macOS free={free/1024**3:.1f} GiB",flush=True)
+          if free<need: raise SystemExit(f"Need at least {need/1024**3:.1f} GiB free before expanding prepared build.")
+          zstd=subprocess.Popen(["zstd","-d","-c"],stdin=subprocess.PIPE,stdout=subprocess.PIPE)
+          tar=subprocess.Popen(["tar","-xf","-","-C",str(dest)],stdin=zstd.stdout)
+          zstd.stdout.close()
+          try:
+              for asset in assets:
+                  name=asset["name"]; expected=int(asset["size"])
+                  print(f"Streaming {name} ({expected:,} bytes)",flush=True)
+                  dl=subprocess.Popen(["gh","api","-H","Accept: application/octet-stream",f"repos/WavyKisuke/Ports/releases/assets/{asset['id']}"],stdout=subprocess.PIPE)
+                  count=0
+                  try:
+                      while True:
+                          chunk=dl.stdout.read(8*1024*1024)
+                          if not chunk: break
+                          zstd.stdin.write(chunk); count+=len(chunk)
+                      dl.stdout.close(); rc=dl.wait()
+                      if rc or count!=expected: raise RuntimeError(f"{name}: download exit={rc}, bytes={count}, expected={expected}")
+                  except Exception:
+                      dl.kill(); dl.wait(); raise
+              zstd.stdin.close(); zrc=zstd.wait(); trc=tar.wait()
+              if zrc or trc: raise RuntimeError(f"stream extract failed: zstd={zrc}, tar={trc}")
+          except Exception:
+              try: zstd.stdin.close()
+              except Exception: pass
+              for p in (zstd,tar):
+                  if p.poll() is None: p.kill()
+                  p.wait()
+              raise
+          build=dest/(title+"_build")
+          required=[build/"extract"/version/"ExeFS"/"main",build/"extract"/version/"ExeFS"/"main.npdm",build/"extract"/version/"RomFS.img"]
+          missing=[str(p) for p in required if not p.is_file() or p.stat().st_size==0]
+          if missing: raise SystemExit("Prepared build missing required files: "+", ".join(missing))
+          aoc=sorted((build/"aoc").glob("*.img"))
+          if not aoc: raise SystemExit("Prepared build contains no DLC AOC images.")
+          if any(p.stat().st_size<=399 for p in aoc): raise SystemExit("Prepared build contains an empty/placeholder DLC image.")
+          print(f"Restored {build}; main RomFS={required[-1].stat().st_size:,} bytes; DLC images={len(aoc)}",flush=True)
+          print(f"Free disk after restore: {shutil.disk_usage(dest).free/1024**3:.1f} GiB",flush=True)
+          PY
+          echo "BUILD_DIR=$RUNNER_TEMP/$GAME_TITLE_ID"_build >> "$GITHUB_ENV"
+          echo "STORM4_UPDATE_VERSION=$UPDATE_VERSION" >> "$GITHUB_ENV"
+          du -sh "$RUNNER_TEMP/$GAME_TITLE_ID"_build
+          df -h "$RUNNER_TEMP"
+          FREE_KB="$(df -Pk "$RUNNER_TEMP" | awk 'NR==2 {print $4}')"
+          FREE="$((FREE_KB * 1024))"
+          GIB="$(awk -v b="$FREE" 'BEGIN {printf "%.1f", b/1024/1024/1024}')"
+          echo "Free macOS workspace after prepared-build restore: $GIB GiB"
+          if [ "$FREE" -lt $((24 * 1024 * 1024 * 1024)) ]; then
+            echo "::error::At least 24 GiB must remain free after restoring the prepared build; refusing to start the IPA build."
+            exit 1
+          fi
+
+      - name: Build unsigned iOS IPA from restored prepared build
+        id: build
+        if: ${{ inputs.build_mode != 'img_only' }}
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/storm4-output"
+          printf 'DM_PRESENT_INTERVAL=1\n' > "$RUNNER_TEMP/storm4-env.txt"
+          "$PYTHON_BIN" scripts/build_ipa_from_nsp.py "$BUILD_DIR" \
+            --title-id "$GAME_TITLE_ID" --package "$STORM4_UPDATE_VERSION" \
+            --platform ios --gpu none --allow-other-metal \
+            --romfs separate --keep-extracted \
+            --env-file "$RUNNER_TEMP/storm4-env.txt" \
+            --out "$RUNNER_TEMP/storm4-output/Naruto-Storm-4-US-Update-1.2.0-DLC.ipa" \
+            --progress lines
+
+      - name: Collect matching main and DLC RomFS images
+        id: img
+        if: ${{ always() && inputs.build_mode != 'ipa_only' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          BUILD="$RUNNER_TEMP/$GAME_TITLE_ID"_build
+          VERSION_DIR="$BUILD/extract/$STORM4_UPDATE_VERSION"
+          OUT="$RUNNER_TEMP/storm4-output/Storm4-US-RomFS-IMG"
+          test -s "$VERSION_DIR/RomFS.img" || { echo "::error::Linux-prepared main RomFS.img is missing"; exit 1; }
+          mkdir -p "$OUT/aoc"
+          ln "$VERSION_DIR/RomFS.img" "$OUT/RomFS.img"
+          count=0
+          for f in "$BUILD"/aoc/*.img; do
+            [ -s "$f" ] || continue
+            ln "$f" "$OUT/aoc/$(basename "$f")"
+            count=$((count+1))
+          done
+          test "$count" -gt 0 || { echo "::error::No prepared DLC AOC images"; exit 1; }
+          {
+            echo "Game title ID: $GAME_TITLE_ID"
+            echo "Update version: $STORM4_UPDATE_VERSION"
+            echo "Prepared on: Linux nx_extract"
+            echo "DLC image count: $count"
+            cd "$OUT"
+            shasum -a 256 RomFS.img aoc/*.img
+          } > "$OUT/SHA256SUMS.txt"
+          echo "Collected main RomFS and $count DLC images."
+          du -sh "$OUT"
+
+      - name: Verify IPA if present
+        id: ipa
+        if: always() && inputs.build_mode != 'img_only'
+        run: |
+          set -euo pipefail
+          IPA="$RUNNER_TEMP/storm4-output/Naruto-Storm-4-US-Update-1.2.0-DLC.ipa"
+          if [ ! -s "$IPA" ]; then echo "::warning::IPA was not produced."; exit 1; fi
+          unzip -t "$IPA" | tail -3
+          AOC_ENTRIES="$(unzip -Z1 "$IPA" | grep -E '^Payload/[^/]+\\.app/aoc/' | wc -l | tr -d ' ')"
+          if [ "$AOC_ENTRIES" -eq 0 ]; then
+            echo "::error::The IPA contains no packaged Storm 4 DLC AOC content. Refusing to report a DLC-complete IPA."
+            exit 1
+          fi
+          echo "Verified $AOC_ENTRIES packaged DLC entries in the IPA."
+          shasum -a 256 "$IPA"
+
+      - name: Upload Storm 4 IPA independently
+        if: always() && inputs.build_mode != 'img_only'
+        uses: actions/upload-artifact@v4
+        with:
+          name: Naruto-Storm-4-US-Update-1.2.0-DLC-IPA
+          path: ${{ runner.temp }}/storm4-output/Naruto-Storm-4-US-Update-1.2.0-DLC.ipa
+          if-no-files-found: warn
+          compression-level: 0
+          retention-days: 90
+
+      - name: Upload matching Storm 4 RomFS IMG independently
+        if: ${{ always() && inputs.build_mode != 'ipa_only' && steps.img.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: Naruto-Storm-4-US-Update-1.2.0-DLC-RomFS-IMG
+          path: ${{ runner.temp }}/storm4-output/Storm4-US-RomFS-IMG/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 90
+
+      - name: Upload macOS diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Naruto-Storm-4-macOS-build-diagnostics
+          path: |
+            ${{ runner.temp }}/010084D00CF5E000_build/**/logs/*.log
+            ${{ runner.temp }}/010084D00CF5E000_build/**/logs/*.txt
+          if-no-files-found: ignore
+          retention-days: 30
+
+      - name: Report incomplete outputs after uploads
+        if: ${{ always() && ((inputs.build_mode != 'ipa_only' && steps.img.outcome != 'success') || (inputs.build_mode != 'img_only' && (steps.build.outcome != 'success' || steps.ipa.outcome != 'success'))) }}
+        run: |
+          echo "::error::Storm 4 requested output build or verification was incomplete; any valid outputs were uploaded."
+          exit 1
+
+      - name: Clean macOS temporary files
+        if: always()
+        run: |
+          rm -rf "$RUNNER_TEMP/$GAME_TITLE_ID"_build "$RUNNER_TEMP/storm4-venv" "$RUNNER_TEMP/storm4-output" "$RUNNER_TEMP/storm4-release.json"
+          df -h "$RUNNER_TEMP"
