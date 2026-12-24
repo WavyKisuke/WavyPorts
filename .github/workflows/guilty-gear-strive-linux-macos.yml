@@ -1,5 +1,24 @@
-
 name: Guilty Gear Strive USA - IPA Only (Ground Box macOS)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: guilty-gear-strive-usa
+  cancel-in-progress: false
+
+env:
+  GAME_TITLE_ID: "0100AB401F136000"
+  UPDATE_VERSION: "v524288"
+  STORAGE_TAG: "universal-game-50936440830-1"
+  PYTHONUNBUFFERED: "1"
+  DMSH_TARGETS: "ios"
+  J: "2"
+
+jobs:
   build_ipa:
     name: macOS - build iOS IPA
     runs-on: groundbox-macos
