@@ -257,7 +257,7 @@ static struct { const char *name; oodle_fn oodle; lz5_fn lz5; uint64_t off; cons
 static void dec_find(const char *mode) {
     for (int i = 0; i < g_nmod; i++) {
         module_t *m = &g_mod[i];
-        if (m->nro && !atomic_load(&m->loaded)) continue;
+        if (m->nro && !m->loaded) continue;
 
         void *p = module_sym(m, "LZ5_decompress_safe");
         if (p) {
