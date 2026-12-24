@@ -12,12 +12,12 @@ on:
           - ipa_only
           - macos_only
           - img_only
-        default: ipa_only
+        default: full_pipeline
       ports_release_tag:
         description: "Existing prepared Storm 4 release tag in WavyKisuke/Ports (used when Skip Linux is enabled)"
         required: false
         type: string
-        default: "storm4-51441977680-1"
+        default: ""
       update_version:
         description: "Prepared build version folder (used when Skip Linux is enabled)"
         required: false
@@ -42,7 +42,7 @@ env:
 jobs:
   prepare:
     name: Linux - download, merge, extract and publish prepared build
-    if: ${{ false }}
+    if: ${{ inputs.build_mode == 'full_pipeline' || inputs.build_mode == 'img_only' }}
     runs-on: ubuntu-latest
     timeout-minutes: 360
     outputs:
@@ -307,7 +307,7 @@ jobs:
   build_img_linux:
     name: Linux - restore prepared build and publish matching IMG only
     needs: prepare
-    if: ${{ false }}
+    if: ${{ inputs.build_mode == 'img_only' && needs.prepare.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 360
     steps:
@@ -409,7 +409,7 @@ jobs:
   build_macos:
     name: macOS - build IPA and/or matching RomFS IMG
     needs: prepare
-    if: ${{ always() }}
+    if: ${{ (inputs.build_mode == 'full_pipeline' && needs.prepare.result == 'success') || inputs.build_mode != 'full_pipeline' }}
     runs-on: groundbox-macos
     timeout-minutes: 15
     steps:
@@ -492,7 +492,7 @@ jobs:
         id: restore
         env:
           GH_TOKEN: ${{ secrets.HINOKAMI_STORAGE_TOKEN }}
-          STORAGE_TAG: ${{ inputs.ports_release_tag }}
+          STORAGE_TAG: ${{ inputs.build_mode == 'full_pipeline' && needs.prepare.outputs.storage_tag || inputs.ports_release_tag }}
           UPDATE_VERSION: ${{ inputs.update_version }}
         shell: bash
         run: |
