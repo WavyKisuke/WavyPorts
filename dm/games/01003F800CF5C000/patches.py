@@ -39,22 +39,10 @@ def enable_scaleform_input(ctx):
     ctx.fps_ready = True
 
 
-main_rate = 'Storm 4 display wait follows DM_FPS_TARGET'
+# The 60 FPS timing behavior is supplied by the build-ID-specific IPS32 patch.
+# Do not add the generic one-vblank display/rate-setter cuts here.
 main_input = 'Storm 4 Scaleform input at 60 fps'
-
-# These two position-independent cuts are one all-or-nothing patch. At
-# DM_FPS_TARGET=60 the one-vblank replacements run; at 30 or 0 the original
-# UDIV instructions run, preserving the game's 30 fps content-rate units.
-MATCH_CUTS = {'main': [
-    {'name': main_rate, 'fps_60': True, 'functions': [
-        {'size': 0x2b4,
-         'fingerprints': ['fdc9e28f7c7ab2f6e5ebc14db0a429e98b20ec08d629f0dea9b8bb16698dd5a6'],
-         'cuts': [(0x118, '2809c81a', '28008052', 'Use one display blank only for the 60 fps target')]},
-        {'size': 0x48,
-         'fingerprints': ['2fef4323f1759fba58c8e9e0711f7cb0e296d460758eed8bd04768ee4eaa3e54'],
-         'cuts': [(0x28, '2409c81a', '24008052', 'Use one rate-setter blank only for the 60 fps target')]},
-    ]},
-]}
+MATCH_CUTS = {}
 
 # The input fix is required before the host may enable the native 60 fps
 # target. The same four functions are matched together on the supported build.
@@ -80,9 +68,6 @@ MATCH_STUBS = {'main': [
 ]}
 
 BINDING = [
-    {'what': main_rate, 'now': 'game', 'goal': 'game', 'purpose': 'frame rate',
-     'checked': 'Both display-wait functions match the 1.0.0 and 1.1.0 fingerprints; USA 1.2.0 reports the same main build ID as 1.1.0',
-     'why': 'The 60 fps mode changes only the two display-wait instructions. DM_FPS_TARGET=30 or 0 runs the original instructions, leaving the game content rate and its 30 fps duration units unchanged.'},
     {'what': main_input, 'now': 'game', 'goal': 'game', 'purpose': 'frame rate',
      'checked': 'The main, display initialization, rate setter and pad-state functions matched in the USA 1.2.0 rewrite diagnostics',
      'why': 'The 30 fps Scaleform timeline can miss a one-tick pad event at 60 fps; the stub guarantees an input tick and gates native 60 fps on the complete match.'},

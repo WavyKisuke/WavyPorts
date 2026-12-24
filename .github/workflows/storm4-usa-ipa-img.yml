@@ -584,6 +584,15 @@ jobs:
             exit 1
           fi
 
+      - name: Verify Storm 4 target executable and IPS32 patch
+        if: ${{ inputs.build_mode != 'img_only' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          MAIN="$BUILD_DIR/extract/$STORM4_UPDATE_VERSION/ExeFS/main"
+          PATCH="$GITHUB_WORKSPACE/dm/games/01003F800CF5C000/exefs_patches/D3016FC0C0402DFB70FBA6B826EA772F705BE02F000000000000000000000000.ips"
+          "$PYTHON_BIN" scripts/verify_storm4_ips32.py "$MAIN" "$PATCH"
+
       - name: Build unsigned iOS IPA from restored prepared build
         id: build
         if: ${{ inputs.build_mode != 'img_only' }}
@@ -591,22 +600,30 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/storm4-output"
-          printf 'DM_FPS_TARGET=60\n' > "$RUNNER_TEMP/storm4-env.txt"
+          printf 'DM_FPS_TARGET=30\n' > "$RUNNER_TEMP/storm4-env.txt"
           "$PYTHON_BIN" scripts/build_ipa_from_nsp.py "$BUILD_DIR" \
             --title-id "$GAME_TITLE_ID" --package "$STORM4_UPDATE_VERSION" \
             --platform ios --gpu none --allow-other-metal \
             --romfs separate --keep-extracted \
+            --exefs-patches "$GITHUB_WORKSPACE/dm/games/01003F800CF5C000/exefs_patches" \
             --env-file "$RUNNER_TEMP/storm4-env.txt" \
             --out "$RUNNER_TEMP/storm4-output/Naruto-Storm-4-US-Update-1.2.0-DLC.ipa" \
             --progress lines
 
-      - name: Verify Storm 4 FPS target patch
+      - name: Verify baked IPS32 patch and disabled generic FPS override
         if: ${{ always() && inputs.build_mode != 'img_only' }}
         shell: bash
         run: |
           set -euo pipefail
           IPA="$RUNNER_TEMP/storm4-output/Naruto-Storm-4-US-Update-1.2.0-DLC.ipa"
-          test -s "$IPA" || { echo "::error::No IPA available for FPS patch verification"; exit 1; }
+          REWRITE_LOG="$BUILD_DIR/logs/rewrite_main.log"
+          test -s "$IPA" || { echo "::error::No IPA available for IPS32 verification"; exit 1; }
+          test -s "$REWRITE_LOG" || { echo "::error::Main rewrite log is missing"; exit 1; }
+          grep -F "ExeFS code patches baked in: 1 file(s), 996 bytes" "$REWRITE_LOG" >/dev/null || {
+            echo "::error::The 236-record IPS32 patch was not baked into main (expected one patch file / 996 bytes)."
+            tail -80 "$REWRITE_LOG" || true
+            exit 1
+          }
           python3 - "$IPA" <<'PY'
           import sys, zipfile
           ipa = sys.argv[1]
@@ -616,24 +633,23 @@ jobs:
               required = [root + "main.fixups.tsv", root + "main.cuts.tsv", root + "env.txt"]
               missing = [name for name in required if name not in names]
               if missing:
-                  raise SystemExit("Missing FPS patch metadata: " + ", ".join(missing))
+                  raise SystemExit("Missing rewrite metadata: " + ", ".join(missing))
               fixups = z.read(root + "main.fixups.tsv").decode("utf-8")
               cuts = z.read(root + "main.cuts.tsv").decode("utf-8")
               env = z.read(root + "env.txt").decode("utf-8")
-          if "# FPS_CUT_MODE\t" not in fixups:
-              raise SystemExit("FPS_CUT_MODE is absent: runtime 30/60 timing cuts were not installed.")
-          if "# NATIVE_FPS_BLOCKED\t0x1" in fixups:
-              raise SystemExit("The required Storm 4 timing/input matcher did not complete; native FPS must remain blocked.")
+          if "DM_FPS_TARGET=30" not in env:
+              raise SystemExit("The packaged env.txt must keep the generic FPS target at 30.")
           for reason in (
               "Use one display blank only for the 60 fps target",
               "Use one rate-setter blank only for the 60 fps target",
-              "Advance Scaleform a full tick on a pad event",
           ):
-              if reason not in cuts:
-                  raise SystemExit("Missing required Storm 4 patch cut: " + reason)
-          if "DM_FPS_TARGET=60" not in env:
-              raise SystemExit("The packaged env.txt does not select DM_FPS_TARGET=60.")
-          print("Verified: FPS_CUT_MODE, both 30/60 display timing cuts, Scaleform input stub, and DM_FPS_TARGET=60.")
+              if reason in cuts:
+                  raise SystemExit("Generic Storm 4 display timing override is still present: " + reason)
+          if "Advance Scaleform a full tick on a pad event" not in cuts:
+              raise SystemExit("The independent Scaleform input fix is missing.")
+          if "d3016fc0c0402dfb" not in fixups.lower():
+              raise SystemExit("The packaged main fixups do not identify the expected Storm 4 build.")
+          print("Verified: IPS32 patch was baked into main; generic display timing cuts are absent; DM_FPS_TARGET=30; Scaleform input fix retained.")
           PY
 
       - name: Collect matching main and DLC RomFS images

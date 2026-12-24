@@ -1,6 +1,6 @@
 # NARUTO SHIPPUDEN: ULTIMATE NINJA STORM 4 ROAD TO BORUTO (`01003F800CF5C000`)
 
-Switch update 1.1.0 (v65536), SDK 8.2.1, NVN API 53.312, `main` build `d3016fc0c0402dfb70fba6b826ea772f`. CyberConnect2's engine presents through NVN and uses OpenGL ES 3.0 for the UI. The two renderers share textures and fences.
+The US prepared build currently used by the workflow is update 1.2.0 (`v131072`). Its `main` build ID begins `d3016fc0c0402dfb`, matching the supplied Storm 4 IPS32 patch. The patch is stored at [`exefs_patches/`](exefs_patches/) and is applied to the raw NSO before nxnative's relayout and iOS rewrite.
 
 ## What it needs
 
@@ -16,15 +16,14 @@ Switch update 1.1.0 (v65536), SDK 8.2.1, NVN API 53.312, `main` build `d3016fc0c
 - [A generated profile omits the OpenGL library from the app](../../../docs/reference/packing.md#a-generated-profile-omits-the-opengl-library-from-the-app). Both bundles need the OpenGL library for the game's UI.
 - [A shorter mip chain lost the uploaded levels](../../../docs/reference/rendering.md#a-shorter-mip-chain-lost-the-uploaded-levels). The character colour maps are BGR565, which the view of the longer texture did not cover; characters drew black in battles and cutscenes.
 
-## Frame rate
+## Frame rate and IPS32 patch
 
-Storm 4 already asks NVN to present on every refresh. Its display thread separately waits for two vertical blanks because the engine derives that wait from the 30 fps content rate. The same content-rate value converts animation and gameplay durations authored in 30 fps units.
+The supplied IPS32 patch is build-ID-specific. The workflow validates the original `ExeFS/main` build ID, the patch SHA-256, all 236 records, the 996-byte payload, and that every write fits the module image. It then passes the patch folder to `build_ipa_from_nsp.py --exefs-patches`, which bakes matching IPS32 records into the raw NSO before module relayout and rewriting. The rewrite log must confirm one patch file and 996 written bytes; a build that skips the patch fails verification.
 
-The two display-wait instructions are now one all-or-nothing `fps_60` function patch. With `DM_FPS_TARGET=60`, the patch uses a one-blank wait. With `DM_FPS_TARGET=30` or `0`, the original `UDIV` instructions run. The game content-rate value is not rewritten, so its 30 fps duration units remain intact. The required-stub guard prevents the host from enabling the native 60 fps target unless the main, display initialization, rate setter and pad-state functions all match and the input stub is installed.
+The generic Storm 4 one-vblank display and rate-setter cuts are disabled. The workflow writes `DM_FPS_TARGET=30` and rejects an IPA containing those generic timing cuts. The IPS32 patch supplies the requested game-specific timing changes; the separate Scaleform input fix remains enabled so short pad events are not missed by the UI timeline.
 
-Some Scaleform menus miss button presses and directional input with the shorter update. A movie can advance less than one timeline frame and miss the frame's input poll. On pad press, release or repeat, the patch gives the movie at least one 30 fps timeline tick. With no pad event it passes through the measured elapsed time.
+**Version note:** the currently prepared Ports release is update 1.2.0 (`v131072`), not a verified 1.3.0 package. Its main build ID matches the IPS32 patch prefix, but this workflow does not relabel the package as 1.3.0. A genuine 1.3.0 package must be staged before claiming that version.
 
-For the iOS app's `Documents/env.txt`, use `DM_FPS_TARGET=60` for 60 fps or `DM_FPS_TARGET=30` for the original 30 fps mode. Set it to `0` or remove it to use the original game instructions. `DM_PRESENT_INTERVAL=1` by itself only selects a presentation interval; it does not activate these game-specific timing cuts. The USA update 1.2.0 package in workflow run 51591806079 reported the same main build ID (`d3016fc0c0402dfb70fba6b826ea772f`) as the registered 1.1.0 executable.
 ## Mac gameplay
 
 The packaged Mac app reached active offline combat on an Apple M4 Pro with macOS 27.2.1 at 1600 × 900. The match showed both Naruto fighters, their Sasuke and Sakura support portraits, and the village arena. The app exited cleanly. From Game Mode Select, open **Free Battle**, choose an offline versus match against the CPU, then pick both teams and a stage. On the Mac keyboard, J confirms and K goes back. The game presents its license on first launch before opening the mode menu.
