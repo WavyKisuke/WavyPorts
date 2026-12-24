@@ -371,8 +371,8 @@ jobs:
         id: restore
         env:
           GH_TOKEN: ${{ secrets.HINOKAMI_STORAGE_TOKEN }}
-          STORAGE_TAG: ${{ inputs.build_mode == 'macos_only' && inputs.ports_release_tag || needs.prepare.outputs.storage_tag }}
-          UPDATE_VERSION: ${{ inputs.build_mode == 'macos_only' && inputs.update_version || needs.prepare.outputs.update_version }}
+          STORAGE_TAG: ${{ (inputs.build_mode == 'macos_only' || inputs.build_mode == 'img_only') && inputs.ports_release_tag || needs.prepare.outputs.storage_tag }}
+          UPDATE_VERSION: ${{ (inputs.build_mode == 'macos_only' || inputs.build_mode == 'img_only') && inputs.update_version || needs.prepare.outputs.update_version }}
         shell: bash
         run: |
           set -euo pipefail
