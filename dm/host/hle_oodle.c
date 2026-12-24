@@ -206,13 +206,19 @@ typedef void (*lzd_destroy_fn)(void *dec);
 typedef int32_t (*lzd_some_fn)(void *dec, int32_t *out, void *buf, int64_t pos, int64_t size, int64_t avail, const void *comp, int64_t comp_avail, int64_t fuzz, int64_t crc, int64_t verb, int64_t phase);
 static struct { lzd_size_fn size; lzd_create_fn create; lzd_destroy_fn destroy; lzd_some_fn some; } g_lzd;
 static uint64_t lzd_find(const module_t *m) {
-    uint64_t src[4], leg[4]; int ns = str_fns(m, "oodlelzcompressors.cpp", 0, src, 4), nl = str_fns(m, "OODLE ERROR : OodleLZ_Decompress: asked to decode Legacy compressor", 0, leg, 4);
-    if (ns != 2 || nl != 1 || leg[0] != src[0])
-        die("DM_OODLE_JOB: main has no \"OodleLZ_Decompress\" name and no streaming decoder to find (%d functions reference oodlelzcompressors.cpp, %d the legacy compressor message)", ns, nl);
+    uint64_t src[4], leg[4];
+    int ns = str_fns(m, "oodlelzcompressors.cpp", 0, src, 4);
+    int nl = str_fns(m, "OODLE ERROR : OodleLZ_Decompress: asked to decode Legacy compressor", 0, leg, 4);
+    // Not every module contains Oodle. A zero result means "not this module";
+    // dec_find checks the other loaded modules before reporting failure.
+    if (ns != 2 || nl != 1 || leg[0] != src[0]) return 0;
     uint64_t create = func_next(m, src[0]), destroy = func_next(m, create);
-    if (func_next(m, destroy) != src[1]) die("DM_OODLE_JOB: Oodle's streaming decoder at main+%#llx / +%#llx: not two functions between them", (unsigned long long)src[0], (unsigned long long)src[1]);
+    if (func_next(m, destroy) != src[1]) return 0;
     const uint8_t *b = m->base;
-    g_lzd.size = (lzd_size_fn)(void *)(b + src[0]); g_lzd.create = (lzd_create_fn)(void *)(b + create); g_lzd.destroy = (lzd_destroy_fn)(void *)(b + destroy); g_lzd.some = (lzd_some_fn)(void *)(b + src[1]);
+    g_lzd.size = (lzd_size_fn)(void *)(b + src[0]);
+    g_lzd.create = (lzd_create_fn)(void *)(b + create);
+    g_lzd.destroy = (lzd_destroy_fn)(void *)(b + destroy);
+    g_lzd.some = (lzd_some_fn)(void *)(b + src[1]);
     return src[1];
 }
 // The compressor an Oodle stream names in its first block header (byte 0: 0x8C or 0xCC; byte 1 low 7 bits: the decoder: 6 Kraken, 10 Mermaid / Selkie, 12 Leviathan) as the API's
@@ -245,16 +251,43 @@ typedef int64_t (*oodle_fn)(const void *, int64_t, void *, int64_t, int64_t, int
 // Huffman-coded); it needs no memory of its own. main exports it by name (DRAGON QUEST XI S 1.0.4: main+0x4ab3e00, LZ5_versionNumber 20001), so the export is the rule
 typedef int32_t (*lz5_fn)(const void *, void *, int32_t, int32_t);
 
-// The decoder main has: LZ5 when main exports LZ5_decompress_safe, else Oodle (the one function that references its name)
-static struct { const char *name; oodle_fn oodle; lz5_fn lz5; uint64_t off; } g_dec;
+// The decoder may be linked into main or another statically linked game module (for example subsdk0).
+// Search every module that is already loaded; do not call into an NRO before the game has loaded it.
+static struct { const char *name; oodle_fn oodle; lz5_fn lz5; uint64_t off; const module_t *module; } g_dec;
 static void dec_find(const char *mode) {
-    for (int i = 0; i < g_nmod; i++) if (!strcmp(g_mod[i].name, "main")) {
-        void *p = module_sym(&g_mod[i], "LZ5_decompress_safe");
-        if (p) { g_dec.name = "LZ5_decompress_safe"; g_dec.lz5 = (lz5_fn)p; g_dec.off = (uint64_t)((uint8_t *)p - g_mod[i].base); return; }
-        if ((g_dec.off = oodle_find(&g_mod[i]))) { g_dec.oodle = (oodle_fn)(void *)(g_mod[i].base + g_dec.off); g_dec.name = "OodleLZ_Decompress"; oodle_silence_printf(&g_mod[i], g_dec.off); return; }
-        g_dec.off = lzd_find(&g_mod[i]); g_dec.name = "OodleLZDecoder_DecodeSome"; oodle_silence_printf(&g_mod[i], g_dec.off); return;
+    for (int i = 0; i < g_nmod; i++) {
+        module_t *m = &g_mod[i];
+        if (m->nro && !atomic_load(&m->loaded)) continue;
+
+        void *p = module_sym(m, "LZ5_decompress_safe");
+        if (p) {
+            g_dec.name = "LZ5_decompress_safe";
+            g_dec.lz5 = (lz5_fn)p;
+            g_dec.off = (uint64_t)((uint8_t *)p - m->base);
+            g_dec.module = m;
+            return;
+        }
+
+        uint64_t off = oodle_find(m);
+        if (off) {
+            g_dec.oodle = (oodle_fn)(void *)(m->base + off);
+            g_dec.name = "OodleLZ_Decompress";
+            g_dec.off = off;
+            g_dec.module = m;
+            oodle_silence_printf(m, off);
+            return;
+        }
+
+        off = lzd_find(m);
+        if (off) {
+            g_dec.name = "OodleLZDecoder_DecodeSome";
+            g_dec.off = off;
+            g_dec.module = m;
+            oodle_silence_printf(m, off);
+            return;
+        }
     }
-    die("%s: no main module", mode);
+    die("%s: no LZ5 or Oodle decoder found in any loaded game module (%d modules)", mode, g_nmod);
 }
 static int64_t dec_run(const void *c, int64_t cl, void *r, int64_t rl, void *scratch, int64_t scratch_n, int legacy_lzna) {
     // LZNA (block decoder 5) predates Oodle's fuzz-safe API. The offline ZIP reader requests this only for an LZNA entry from the extracted game.
@@ -271,7 +304,7 @@ void dm_oodle_job_maybe(void) {
     const char *job = getenv("DM_OODLE_JOB");
     if (!job || !*job) return;
     dec_find("DM_OODLE_JOB");
-    LOG("DM_OODLE_JOB: %s at main+%#llx", g_dec.name, (unsigned long long)g_dec.off);
+    LOG("DM_OODLE_JOB: %s in %s at +%#llx", g_dec.name, g_dec.module ? g_dec.module->name : "?", (unsigned long long)g_dec.off);
     FILE *in = fopen(job, "rb"); if (!in) die("DM_OODLE_JOB: cannot open %s", job);
     if (rd32(in) != 0x4a4f4d44) die("DM_OODLE_JOB: %s is not a job file", job);
     uint32_t n = rd32(in);
@@ -312,7 +345,7 @@ void dm_oodle_serve_maybe(int late) {
     enum { SLACK = 0x10000 };
     size_t scratch_n = 16u << 20; uint8_t *scratch = malloc(scratch_n), *comp = NULL, *raw = NULL; size_t comp_cap = 0, raw_cap = 0; uint64_t n = 0, bad = 0;   // the decoder's work memory, as for a job
     if (!scratch) die("DM_OODLE_SERVE: decoder memory");
-    LOG("DM_OODLE_SERVE: %s at main+%#llx, requests on stdin", g_dec.name, (unsigned long long)g_dec.off);
+    LOG("DM_OODLE_SERVE: %s in %s at +%#llx, requests on stdin", g_dec.name, g_dec.module ? g_dec.module->name : "?", (unsigned long long)g_dec.off);
     for (;;) {
         uint64_t hdr[2];
         if (!read_all(0, hdr, sizeof hdr)) break;
