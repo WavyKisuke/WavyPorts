@@ -1,0 +1,23 @@
+name: Guilty Gear Strive - Manual Launcher
+
+on:
+  workflow_dispatch:
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  dispatch-guilty-gear-build:
+    name: Start Guilty Gear Strive build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Dispatch build on dedicated branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh workflow run guilty-gear-strive-linux-macos.yml \
+            --repo "$GH_REPO" \
+            --ref guilty-gear-strive-linux-macos
+          echo "Dispatched Guilty Gear Strive build on guilty-gear-strive-linux-macos."
