@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       build_mode:
-        description: "Choose full build, reuse a prepared build for IPA+IMG, or produce only the matching IMG"
+        description: "Choose full build, reuse a prepared build for IPA+IMG, or produce only the matching IMG on Linux"
         required: true
         type: choice
         options:
@@ -303,10 +303,112 @@ jobs:
           rm -rf "$RUNNER_TEMP/storm4-input" "$RUNNER_TEMP/storm4-venv" "$RUNNER_TEMP/storm4-secret" "$RUNNER_TEMP/storm4-dlc-download" "$RUNNER_TEMP/nx-extract-linux"
           df -h /mnt/work
 
+  build_img_linux:
+    name: Linux - restore prepared build and publish matching IMG only
+    needs: prepare
+    if: ${{ always() && inputs.build_mode == 'img_only' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - name: Reclaim Linux runner disk space and preflight
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "=== Disk before cleanup ==="
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/powershell /usr/local/share/chromium
+          sudo apt-get clean
+          sudo rm -rf /var/lib/apt/lists/*
+          sudo mkdir -p /mnt/work
+          sudo chown "$USER":"$USER" /mnt/work
+          sudo apt-get update
+          sudo apt-get install --yes zstd
+          df -h /mnt/work
+          FREE="$(df -B1 /mnt/work | awk 'NR==2 {print $4}')"
+          GIB="$(awk -v b="$FREE" 'BEGIN {printf "%.1f", b/1024/1024/1024}')"
+          echo "Free Linux workspace: $GIB GiB"
+          if [ "$FREE" -lt $((35 * 1024 * 1024 * 1024)) ]; then
+            echo "::error::At least 35 GiB free is required to restore the prepared Storm 4 build."
+            exit 1
+          fi
+
+      - name: Restore the exact prepared build from Ports
+        env:
+          GH_TOKEN: ${{ secrets.HINOKAMI_STORAGE_TOKEN }}
+          STORAGE_TAG: ${{ inputs.ports_release_tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$GH_TOKEN" || { echo "::error::Missing HINOKAMI_STORAGE_TOKEN secret"; exit 1; }
+          test -n "$STORAGE_TAG" || { echo "::error::Missing prepared Ports release tag"; exit 1; }
+          PARTS="/mnt/work/storm4-archive-parts"
+          mkdir -p "$PARTS"
+          gh release download "$STORAGE_TAG" --repo WavyKisuke/Ports \
+            --pattern 'Storm4-build.tar.zst.part-*' --dir "$PARTS"
+          shopt -s nullglob
+          ASSETS=("$PARTS"/Storm4-build.tar.zst.part-*)
+          shopt -u nullglob
+          test "${#ASSETS[@]}" -gt 0 || { echo "::error::No prepared archive parts found in Ports"; exit 1; }
+          printf 'Found %s prepared archive parts\n' "${#ASSETS[@]}"
+          ls -lh "${ASSETS[@]}"
+          cat "${ASSETS[@]}" | zstd -d -c | tar -xf - -C /mnt/work
+          BUILD="/mnt/work/${GAME_TITLE_ID}_build"
+          VERSION_DIR="$BUILD/extract/${{ inputs.update_version }}"
+          test -s "$VERSION_DIR/RomFS.img" || { echo "::error::Prepared main RomFS.img is missing"; exit 1; }
+          test -d "$BUILD/aoc" || { echo "::error::Prepared DLC AOC directory is missing"; exit 1; }
+          mapfile -t AOC_IMAGES < <(find "$BUILD/aoc" -maxdepth 1 -type f -name '*.img' -size +399c | sort)
+          test "${#AOC_IMAGES[@]}" -gt 0 || { echo "::error::No valid prepared DLC AOC images found"; exit 1; }
+          echo "Restored main RomFS and ${#AOC_IMAGES[@]} DLC images from $STORAGE_TAG."
+          du -sh "$BUILD"
+          df -h /mnt/work
+
+      - name: Collect and checksum matching RomFS IMG files
+        shell: bash
+        env:
+          UPDATE_VERSION: ${{ inputs.update_version }}
+        run: |
+          set -euo pipefail
+          BUILD="/mnt/work/${GAME_TITLE_ID}_build"
+          OUT="/mnt/work/Storm4-US-RomFS-IMG"
+          mkdir -p "$OUT/aoc"
+          ln "$BUILD/extract/$UPDATE_VERSION/RomFS.img" "$OUT/RomFS.img"
+          count=0
+          while IFS= read -r -d '' f; do
+            ln "$f" "$OUT/aoc/$(basename "$f")"
+            count=$((count+1))
+          done < <(find "$BUILD/aoc" -maxdepth 1 -type f -name '*.img' -size +399c -print0 | sort -z)
+          test "$count" -gt 0 || { echo "::error::No DLC AOC images were collected"; exit 1; }
+          {
+            echo "Game title ID: $GAME_TITLE_ID"
+            echo "Update version: $UPDATE_VERSION"
+            echo "Prepared on: Linux; restored from existing Ports build"
+            echo "DLC image count: $count"
+            cd "$OUT"
+            sha256sum RomFS.img aoc/*.img
+          } > "$OUT/SHA256SUMS.txt"
+          echo "Collected main RomFS and $count DLC images."
+          du -sh "$OUT"
+          ls -lh "$OUT" "$OUT/aoc"
+
+      - name: Upload matching Storm 4 RomFS IMG artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Naruto-Storm-4-US-Update-1.2.0-DLC-RomFS-IMG-Linux
+          path: /mnt/work/Storm4-US-RomFS-IMG/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 90
+
+      - name: Clean Linux IMG-only temporary files
+        if: always()
+        run: |
+          rm -rf /mnt/work/storm4-archive-parts "/mnt/work/${GAME_TITLE_ID}_build" /mnt/work/Storm4-US-RomFS-IMG
+          df -h /mnt/work
+
   build_macos:
     name: macOS - build IPA and/or matching RomFS IMG
     needs: prepare
-    if: ${{ always() && (needs.prepare.result == 'success' || inputs.build_mode == 'macos_only' || inputs.build_mode == 'img_only') }}
+    if: ${{ always() && inputs.build_mode != 'img_only' && (needs.prepare.result == 'success' || inputs.build_mode == 'macos_only') }}
     runs-on: groundbox-macos
     timeout-minutes: 60
     steps:
