@@ -43,7 +43,7 @@ env:
 jobs:
   prepare:
     name: Linux - download, merge, extract and publish prepared build
-    if: ${{ inputs.build_mode == 'full_pipeline' || inputs.build_mode == 'img_only' }}
+    if: ${{ (github.event.inputs.build_mode || inputs.build_mode || 'ipa_only') == 'full_pipeline' || (github.event.inputs.build_mode || inputs.build_mode || 'ipa_only') == 'img_only' }}
     runs-on: ubuntu-latest
     timeout-minutes: 360
     outputs:
