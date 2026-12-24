@@ -18,16 +18,13 @@ Switch update 1.1.0 (v65536), SDK 8.2.1, NVN API 53.312, `main` build `d3016fc0c
 
 ## Frame rate
 
-Storm 4 already asks NVN to present on every refresh. The title's display thread separately waits for two vertical blanks because the engine derives its wait from the 30 fps content rate. The same rate byte converts animation and gameplay durations authored in 30 fps units.
+Storm 4 already asks NVN to present on every refresh. Its display thread separately waits for two vertical blanks because the engine derives that wait from the 30 fps content rate. The same content-rate value converts animation and gameplay durations authored in 30 fps units.
 
-[`patches.py`](patches.py) selects a one-blank wait both when creating the display and when applying the rate at startup. The content rate stays at 30 so those duration conversions retain their original units. Setting the same wait before the display thread starts also avoids a 2-to-1 transition, which can strand the original counter at one.
+The two display-wait instructions are now one all-or-nothing `fps_60` function patch. With `DM_FPS_TARGET=60`, the patch uses a one-blank wait. With `DM_FPS_TARGET=30` or `0`, the original `UDIV` instructions run. The game content-rate value is not rewritten, so its 30 fps duration units remain intact. The required-stub guard prevents the host from enabling the native 60 fps target unless the main, display initialization, rate setter and pad-state functions all match and the input stub is installed.
 
-Some Scaleform menus miss button presses and directional input with the shorter update. A movie can advance less than one timeline frame and miss the frame's input poll. On pad press, release or repeat, the patch gives the movie at least one 30 fps timeline tick. With no pad event it passes through the measured elapsed time. The rewriter applies the display and input changes together when the four functions match uniquely. The same fingerprints match base 1.0.0 and update 1.1.0. The USA update 1.2.0 package in workflow run 51591806079 reported the same main build ID (`d3016fc0c0402dfb70fba6b826ea772f`), so it uses the same main executable targeted by this matcher.
+Some Scaleform menus miss button presses and directional input with the shorter update. A movie can advance less than one timeline frame and miss the frame's input poll. On pad press, release or repeat, the patch gives the movie at least one 30 fps timeline tick. With no pad event it passes through the measured elapsed time.
 
-On an Apple M4 Pro with macOS 27.2.1, update 1.1.0 averaged 59.3 fps across two 300-frame windows of a 1600 × 900 VS Battle in Hidden Leaf Village. Median frame time was 16.67–16.70 ms. A 300-frame sample from the earlier unpatched battle on that Mac averaged 30.0 fps with a 33.26 ms median. The patched match clock moved from 98 to 90 in 8.01 seconds of wall time.
-
-The 60 fps check covered startup, the mode and team menus, stage changes and confirmation, CPU attacks, assists and pausing. The base game's functions were checked by rewriting and disassembly. Base-game gameplay, other modes, complex controls and physical iOS devices remain untested at 60 fps.
-
+For the iOS app's `Documents/env.txt`, use `DM_FPS_TARGET=60` for 60 fps or `DM_FPS_TARGET=30` for the original 30 fps mode. Set it to `0` or remove it to use the original game instructions. `DM_PRESENT_INTERVAL=1` by itself only selects a presentation interval; it does not activate these game-specific timing cuts. The USA update 1.2.0 package in workflow run 51591806079 reported the same main build ID (`d3016fc0c0402dfb70fba6b826ea772f`) as the registered 1.1.0 executable.
 ## Mac gameplay
 
 The packaged Mac app reached active offline combat on an Apple M4 Pro with macOS 27.2.1 at 1600 × 900. The match showed both Naruto fighters, their Sasuke and Sakura support portraits, and the village arena. The app exited cleanly. From Game Mode Select, open **Free Battle**, choose an offline versus match against the CPU, then pick both teams and a stage. On the Mac keyboard, J confirms and K goes back. The game presents its license on first launch before opening the mode menu.
