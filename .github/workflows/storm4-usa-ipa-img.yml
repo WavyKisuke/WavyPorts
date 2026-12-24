@@ -33,7 +33,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  GAME_TITLE_ID: "01003F800CF5C000"
+  GAME_TITLE_ID: "010084D00CF5E000"
   GOOGLE_DRIVE_FOLDER_URL: "https://drive.google.com/drive/folders/1A7k-sk_aAvZ6GTHwXSrlP1evesqTVRMD"
   STORM4_UPDATE_ARCHIVE_URL: "https://fs8.buffdrive.xyz/3qs/NARUTOSHIPPUDENULTIMATENINJASTORM4ROADTOBORUTO-Update1.2.0-NSP-Romsim.com.rar?download_token=56bd89350882f2c8f7406714d076e06ae4034a8ae5519098a64de1f513c74682"
   PYTHONUNBUFFERED: "1"
@@ -672,8 +672,8 @@ jobs:
         with:
           name: Naruto-Storm-4-macOS-build-diagnostics
           path: |
-            ${{ runner.temp }}/01003F800CF5C000_build/**/logs/*.log
-            ${{ runner.temp }}/01003F800CF5C000_build/**/logs/*.txt
+            ${{ runner.temp }}/010084D00CF5E000_build/**/logs/*.log
+            ${{ runner.temp }}/010084D00CF5E000_build/**/logs/*.txt
           if-no-files-found: ignore
           retention-days: 30
 
