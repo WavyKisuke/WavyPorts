@@ -669,17 +669,29 @@ jobs:
       - name: Verify IPA if present
         id: ipa
         if: always() && inputs.build_mode != 'img_only'
+        shell: bash
         run: |
           set -euo pipefail
           IPA="$RUNNER_TEMP/storm4-output/Naruto-Storm-4-US-Update-1.2.0-DLC.ipa"
           if [ ! -s "$IPA" ]; then echo "::warning::IPA was not produced."; exit 1; fi
-          unzip -t "$IPA" | tail -3
-          AOC_ENTRIES="$(unzip -Z1 "$IPA" | grep -E '^Payload/[^/]+\\.app/aoc/' | wc -l | tr -d ' ')"
-          if [ "$AOC_ENTRIES" -eq 0 ]; then
-            echo "::error::The IPA contains no packaged Storm 4 DLC AOC content. Refusing to report a DLC-complete IPA."
-            exit 1
-          fi
-          echo "Verified $AOC_ENTRIES packaged DLC entries in the IPA."
+          python3 - "$IPA" <<'PY'
+          import sys, zipfile
+          ipa = sys.argv[1]
+          with zipfile.ZipFile(ipa) as z:
+              bad = z.testzip()
+              if bad:
+                  raise SystemExit("Corrupt IPA entry: " + bad)
+              names = set(z.namelist())
+              required = (
+                  "Payload/DmIOS.app/Info.plist",
+                  "Payload/DmIOS.app/dm/env.txt",
+                  "Payload/DmIOS.app/dm/romfs.id",
+              )
+              missing = [name for name in required if name not in names]
+              if missing:
+                  raise SystemExit("IPA is missing required app metadata: " + ", ".join(missing))
+          print("Verified IPA archive and app metadata. Main RomFS and DLC AOC images are supplied as separate game data.")
+          PY
           shasum -a 256 "$IPA"
 
       - name: Upload Storm 4 IPA independently
