@@ -113,6 +113,19 @@ class Version9(unittest.TestCase):
         p = uepak.Pak(str(self.p)); self.addCleanup(p.f.close)
         for name, raw, _ in self.files: self.assertEqual(p.read(name), raw)
 
+    def test_nonfrozen_v9_lowercase_zstd_uses_native_decoder(self):
+        name, raw = 'RED/Content/Material.uexp', b'lowercase zstd pak method' * 128
+        zstd = uepak.zstd_mod()
+        pak8(self.p, [(name, raw, True)], codec=('zstd', zstd.compress))
+        data = bytearray(self.p.read_bytes())
+        struct.pack_into('<I', data, len(data) - 200, 9)
+        data[-160:-160] = b'\\0'
+        self.p.write_bytes(data)
+        p = uepak.Pak(str(self.p)); self.addCleanup(p.f.close)
+        with p.f:
+            def wrong_decoder(*args): self.fail('lowercase zstd must not go to the game Oodle decoder')
+            self.assertEqual(p.read(name, decode=wrong_decoder), raw)
+
     def test_bad_frozen_flag_and_wrong_footer_layout(self):
         original = self.p.read_bytes()
         for pos, value in ((len(original) - 161, 2), (len(original) - 201, 8)):
