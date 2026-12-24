@@ -409,7 +409,7 @@ jobs:
   build_macos:
     name: macOS - build IPA and/or matching RomFS IMG
     needs: prepare
-    if: ${{ (inputs.build_mode == 'full_pipeline' && needs.prepare.result == 'success') || inputs.build_mode != 'full_pipeline' }}
+    if: ${{ always() && ((inputs.build_mode == 'full_pipeline' && needs.prepare.result == 'success') || inputs.build_mode != 'full_pipeline') }}
     runs-on: groundbox-macos
     timeout-minutes: 15
     steps:
