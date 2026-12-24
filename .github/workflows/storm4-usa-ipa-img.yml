@@ -600,6 +600,42 @@ jobs:
             --out "$RUNNER_TEMP/storm4-output/Naruto-Storm-4-US-Update-1.2.0-DLC.ipa" \
             --progress lines
 
+      - name: Verify Storm 4 FPS target patch
+        if: ${{ always() && inputs.build_mode != 'img_only' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          IPA="$RUNNER_TEMP/storm4-output/Naruto-Storm-4-US-Update-1.2.0-DLC.ipa"
+          test -s "$IPA" || { echo "::error::No IPA available for FPS patch verification"; exit 1; }
+          python3 - "$IPA" <<'PY'
+          import sys, zipfile
+          ipa = sys.argv[1]
+          root = "Payload/DmIOS.app/dm/"
+          with zipfile.ZipFile(ipa) as z:
+              names = set(z.namelist())
+              required = [root + "main.fixups.tsv", root + "main.cuts.tsv", root + "env.txt"]
+              missing = [name for name in required if name not in names]
+              if missing:
+                  raise SystemExit("Missing FPS patch metadata: " + ", ".join(missing))
+              fixups = z.read(root + "main.fixups.tsv").decode("utf-8")
+              cuts = z.read(root + "main.cuts.tsv").decode("utf-8")
+              env = z.read(root + "env.txt").decode("utf-8")
+          if "# FPS_CUT_MODE\t" not in fixups:
+              raise SystemExit("FPS_CUT_MODE is absent: runtime 30/60 timing cuts were not installed.")
+          if "# NATIVE_FPS_BLOCKED\t0x1" in fixups:
+              raise SystemExit("The required Storm 4 timing/input matcher did not complete; native FPS must remain blocked.")
+          for reason in (
+              "Use one display blank only for the 60 fps target",
+              "Use one rate-setter blank only for the 60 fps target",
+              "Advance Scaleform a full tick on a pad event",
+          ):
+              if reason not in cuts:
+                  raise SystemExit("Missing required Storm 4 patch cut: " + reason)
+          if "DM_FPS_TARGET=60" not in env:
+              raise SystemExit("The packaged env.txt does not select DM_FPS_TARGET=60.")
+          print("Verified: FPS_CUT_MODE, both 30/60 display timing cuts, Scaleform input stub, and DM_FPS_TARGET=60.")
+          PY
+
       - name: Collect matching main and DLC RomFS images
         id: img
         if: ${{ always() && inputs.build_mode != 'ipa_only' }}
