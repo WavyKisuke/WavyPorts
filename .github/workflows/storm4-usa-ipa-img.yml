@@ -4,12 +4,13 @@ on:
   workflow_dispatch:
     inputs:
       build_mode:
-        description: "Choose whether to run Linux preparation or use an existing prepared build and run macOS only"
+        description: "Choose full build, reuse a prepared build for IPA+IMG, or produce only the matching IMG"
         required: true
         type: choice
         options:
           - full_pipeline
           - macos_only
+          - img_only
         default: full_pipeline
       ports_release_tag:
         description: "Existing prepared Storm 4 release tag in WavyKisuke/Ports (used when Skip Linux is enabled)"
@@ -40,7 +41,7 @@ env:
 jobs:
   prepare:
     name: Linux - download, merge, extract and publish prepared build
-    if: ${{ inputs.build_mode != 'macos_only' }}
+    if: ${{ inputs.build_mode != 'macos_only' && inputs.build_mode != 'img_only' }}
     runs-on: ubuntu-latest
     timeout-minutes: 360
     outputs:
@@ -303,9 +304,9 @@ jobs:
           df -h /mnt/work
 
   build_macos:
-    name: macOS - build iOS IPA and matching RomFS IMG
+    name: macOS - build IPA and/or matching RomFS IMG
     needs: prepare
-    if: ${{ always() && (needs.prepare.result == 'success' || inputs.build_mode == 'macos_only') }}
+    if: ${{ always() && (needs.prepare.result == 'success' || inputs.build_mode == 'macos_only' || inputs.build_mode == 'img_only') }}
     runs-on: groundbox-macos
     timeout-minutes: 60
     steps:
@@ -442,6 +443,7 @@ jobs:
 
       - name: Build unsigned iOS IPA from Linux-prepared build
         id: build
+        if: ${{ inputs.build_mode != 'img_only' }}
         continue-on-error: true
         run: |
           set -euo pipefail
@@ -485,7 +487,7 @@ jobs:
 
       - name: Verify IPA if present
         id: ipa
-        if: always()
+        if: always() && inputs.build_mode != 'img_only'
         run: |
           set -euo pipefail
           IPA="$RUNNER_TEMP/storm4-output/Naruto-Storm-4-US-Update-1.2.0-DLC.ipa"
@@ -500,7 +502,7 @@ jobs:
           shasum -a 256 "$IPA"
 
       - name: Upload Storm 4 IPA independently
-        if: always()
+        if: always() && inputs.build_mode != 'img_only'
         uses: actions/upload-artifact@v4
         with:
           name: Naruto-Storm-4-US-Update-1.2.0-DLC-IPA
@@ -531,9 +533,9 @@ jobs:
           retention-days: 30
 
       - name: Report incomplete outputs after uploads
-        if: always() && (steps.build.outcome != 'success' || steps.ipa.outcome != 'success' || steps.img.outcome != 'success')
+        if: always() && (steps.img.outcome != 'success' || (inputs.build_mode != 'img_only' && (steps.build.outcome != 'success' || steps.ipa.outcome != 'success')))
         run: |
-          echo "::error::Storm 4 IPA build or output verification was incomplete; any valid IMG/IPA outputs were uploaded."
+          echo "::error::Storm 4 requested output build or verification was incomplete; any valid outputs were uploaded."
           exit 1
 
       - name: Clean macOS temporary files
