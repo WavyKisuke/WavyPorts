@@ -551,7 +551,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/storm4-output"
-          printf 'DM_PRESENT_INTERVAL=2\n' > "$RUNNER_TEMP/storm4-env.txt"
+          printf 'DM_PRESENT_INTERVAL=1\n' > "$RUNNER_TEMP/storm4-env.txt"
           "$PYTHON_BIN" scripts/build_ipa_from_nsp.py "$BUILD_DIR" \
             --title-id "$GAME_TITLE_ID" --package "$STORM4_UPDATE_VERSION" \
             --platform ios --gpu none --allow-other-metal \
