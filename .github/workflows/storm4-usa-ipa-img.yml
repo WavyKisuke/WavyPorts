@@ -4,11 +4,12 @@ on:
   workflow_dispatch:
     inputs:
       build_mode:
-        description: "Choose full build, reuse a prepared build for IPA+IMG, or produce only the matching IMG on Linux"
+        description: "Choose full IPA+IMG build, IPA only, reuse a prepared build for IPA+IMG, or produce only the matching IMG on Linux"
         required: true
         type: choice
         options:
           - full_pipeline
+          - ipa_only
           - macos_only
           - img_only
         default: full_pipeline
@@ -561,7 +562,7 @@ jobs:
 
       - name: Collect matching main and DLC RomFS images
         id: img
-        if: always()
+        if: ${{ always() && inputs.build_mode != 'ipa_only' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -616,7 +617,7 @@ jobs:
           retention-days: 90
 
       - name: Upload matching Storm 4 RomFS IMG independently
-        if: always() && steps.img.outcome == 'success'
+        if: ${{ always() && inputs.build_mode != 'ipa_only' && steps.img.outcome == 'success' }}
         uses: actions/upload-artifact@v4
         with:
           name: Naruto-Storm-4-US-Update-1.2.0-DLC-RomFS-IMG
@@ -637,7 +638,7 @@ jobs:
           retention-days: 30
 
       - name: Report incomplete outputs after uploads
-        if: always() && (steps.img.outcome != 'success' || (inputs.build_mode != 'img_only' && (steps.build.outcome != 'success' || steps.ipa.outcome != 'success')))
+        if: ${{ always() && ((inputs.build_mode != 'ipa_only' && steps.img.outcome != 'success') || (inputs.build_mode != 'img_only' && (steps.build.outcome != 'success' || steps.ipa.outcome != 'success'))) }}
         run: |
           echo "::error::Storm 4 requested output build or verification was incomplete; any valid outputs were uploaded."
           exit 1
