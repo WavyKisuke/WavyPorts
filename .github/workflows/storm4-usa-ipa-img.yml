@@ -1,4 +1,5 @@
 name: Naruto Storm 4 US - Linux extraction + macOS IPA and IMG
+run-name: Storm 4 US - ${{ inputs.build_mode || 'ipa_only' }}
 
 on:
   workflow_dispatch:
@@ -12,7 +13,7 @@ on:
           - ipa_only
           - macos_only
           - img_only
-        default: full_pipeline
+        default: ipa_only
       ports_release_tag:
         description: "Existing prepared Storm 4 release tag in WavyKisuke/Ports (used when Skip Linux is enabled)"
         required: false
@@ -302,7 +303,7 @@ jobs:
         if: always()
         run: |
           rm -rf "$RUNNER_TEMP/storm4-input" "$RUNNER_TEMP/storm4-venv" "$RUNNER_TEMP/storm4-secret" "$RUNNER_TEMP/storm4-dlc-download" "$RUNNER_TEMP/nx-extract-linux"
-          df -h /mnt/work
+          if [ -d /mnt/work ]; then df -h /mnt/work; else echo "/mnt/work was not created; Linux preparation did not start."; fi
 
   build_img_linux:
     name: Linux - restore prepared build and publish matching IMG only
