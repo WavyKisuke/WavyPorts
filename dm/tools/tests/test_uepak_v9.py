@@ -119,7 +119,7 @@ class Version9(unittest.TestCase):
         pak8(self.p, [(name, raw, True)], codec=('zstd', zstd.compress))
         data = bytearray(self.p.read_bytes())
         struct.pack_into('<I', data, len(data) - 200, 9)
-        data[-160:-160] = b'\\0'
+        data[-160:-160] = b'\0'
         self.p.write_bytes(data)
         p = uepak.Pak(str(self.p)); self.addCleanup(p.f.close)
         with p.f:
