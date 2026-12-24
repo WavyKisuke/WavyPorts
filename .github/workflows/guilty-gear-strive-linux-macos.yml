@@ -1,0 +1,404 @@
+
+name: Guilty Gear Strive USA - Linux IMG + macOS IPA
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: guilty-gear-strive-linux-macos
+  cancel-in-progress: false
+
+env:
+  GAME_TITLE_ID: "0100AB401F136000"
+  PACKAGE_VERSION: "v524288"
+  STORAGE_TAG: "universal-game-50936440830-1"
+  ARCHIVE_PREFIX: "Universal-Game-build.tar.zst.part-"
+  PYTHONUNBUFFERED: "1"
+  DMSH_TARGETS: "ios"
+
+jobs:
+  prepare_img:
+    name: Linux - Prepare USA RomFS IMG
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Check disk space and install tools
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y zstd
+          df -h /
+          FREE=$(df -Pk "$RUNNER_TEMP" | awk 'NR==2 {print $4 * 1024}')
+          if [ "$FREE" -lt $((20 * 1024 * 1024 * 1024)) ]; then
+            echo "::error::Less than 20 GiB free on Linux runner."
+            exit 1
+          fi
+
+      - name: Download and extract prepared USA game from Ports
+        env:
+          GH_TOKEN: ${{ secrets.HINOKAMI_STORAGE_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$GH_TOKEN" || {
+            echo "::error::Missing HINOKAMI_STORAGE_TOKEN secret."
+            exit 1
+          }
+
+          gh api "repos/WavyKisuke/Ports/releases/tags/$STORAGE_TAG" \
+            > "$RUNNER_TEMP/release.json"
+
+          python3 - "$RUNNER_TEMP/release.json" "$RUNNER_TEMP" <<'PY'
+          import json, pathlib, shutil, subprocess, sys, os
+
+          manifest = json.load(open(sys.argv[1]))
+          dest = pathlib.Path(sys.argv[2])
+          prefix = os.environ["ARCHIVE_PREFIX"]
+
+          assets = sorted(
+              [a for a in manifest.get("assets", [])
+               if a["name"].startswith(prefix)],
+              key=lambda a: a["name"]
+          )
+
+          if not assets:
+              raise SystemExit("No prepared Universal Game archive parts found.")
+
+          if len({a["name"] for a in assets}) != len(assets):
+              raise SystemExit("Duplicate archive part names.")
+
+          total = sum(int(a["size"]) for a in assets)
+          free = shutil.disk_usage(dest).free
+          print(f"Archive parts: {len(assets)}")
+          print(f"Compressed size: {total / 1024**3:.2f} GiB")
+          print(f"Free disk: {free / 1024**3:.2f} GiB")
+
+          if free < 20 * 1024**3:
+              raise SystemExit("Insufficient disk space.")
+
+          zstd = subprocess.Popen(
+              ["zstd", "-d", "-c"],
+              stdin=subprocess.PIPE,
+              stdout=subprocess.PIPE
+          )
+          tar = subprocess.Popen(
+              ["tar", "-xf", "-", "-C", str(dest)],
+              stdin=zstd.stdout
+          )
+          zstd.stdout.close()
+
+          try:
+              for asset in assets:
+                  expected = int(asset["size"])
+                  print(f"Streaming {asset['name']} ({expected:,} bytes)")
+                  proc = subprocess.Popen(
+                      ["gh", "api", "-H", "Accept: application/octet-stream",
+                       f"repos/WavyKisuke/Ports/releases/assets/{asset['id']}"],
+                      stdout=subprocess.PIPE
+                  )
+                  actual = 0
+                  while True:
+                      chunk = proc.stdout.read(8 * 1024 * 1024)
+                      if not chunk:
+                          break
+                      zstd.stdin.write(chunk)
+                      actual += len(chunk)
+                  proc.stdout.close()
+                  if proc.wait() != 0 or actual != expected:
+                      raise RuntimeError(f"Download verification failed: {asset['name']}")
+                  print(f"Verified {asset['name']}: {actual:,} bytes")
+
+              zstd.stdin.close()
+              if zstd.wait() != 0:
+                  raise RuntimeError("Zstandard extraction failed.")
+              if tar.wait() != 0:
+                  raise RuntimeError("Tar extraction failed.")
+          except Exception:
+              for p in (zstd, tar):
+                  if p.poll() is None:
+                      p.kill()
+                  p.wait()
+              raise
+
+          print("Prepared game archive extracted.")
+          PY
+
+      - name: Verify and stage USA RomFS IMG
+        shell: bash
+        run: |
+          set -euo pipefail
+          BUILD="$RUNNER_TEMP/${GAME_TITLE_ID}_build"
+          VERSION="$BUILD/extract/$PACKAGE_VERSION"
+          IMG="$VERSION/RomFS.img"
+
+          test -s "$VERSION/ExeFS/main"
+          test -s "$VERSION/ExeFS/main.npdm"
+          test -s "$IMG"
+
+          python3 -I dm/tools/romfs_image.py --identity "$IMG"
+          sha256sum "$IMG"
+
+          mkdir -p "$RUNNER_TEMP/output/Guilty-Gear-Strive-USA-IMG"
+          cp "$IMG" "$RUNNER_TEMP/output/Guilty-Gear-Strive-USA-IMG/RomFS.img"
+
+          {
+            echo "Game: Guilty Gear Strive USA"
+            echo "Title ID: $GAME_TITLE_ID"
+            echo "Package: $PACKAGE_VERSION"
+            echo "Source release: $STORAGE_TAG"
+            sha256sum "$RUNNER_TEMP/output/Guilty-Gear-Strive-USA-IMG/RomFS.img"
+          } > "$RUNNER_TEMP/output/Guilty-Gear-Strive-USA-IMG/SHA256SUMS.txt"
+
+      - name: Upload USA IMG artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Guilty-Gear-Strive-USA-IMG
+          path: ${{ runner.temp }}/output/Guilty-Gear-Strive-USA-IMG/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 90
+
+      - name: Linux disk report
+        if: always()
+        run: df -h "$RUNNER_TEMP"
+
+  build_ipa:
+    name: macOS - Build Guilty Gear Strive USA IPA
+    needs: prepare_img
+    runs-on: xcode-27
+    timeout-minutes: 360
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Reclaim macOS disk space
+        shell: bash
+        run: |
+          set -euo pipefail
+          df -h /
+          ACTIVE="$(cd "$(xcode-select -p)" && pwd -P)"
+
+          shopt -s nullglob
+          for APP in /Applications/Xcode*.app; do
+            [ -d "$APP/Contents/Developer" ] || continue
+            APP_DEV="$(cd "$APP/Contents/Developer" && pwd -P)"
+            if [ "$APP_DEV" != "$ACTIVE" ]; then
+              sudo rm -rf "$APP"
+            fi
+          done
+          shopt -u nullglob
+
+          sudo rm -rf \
+            "$HOME/Library/Developer/Xcode/DerivedData" \
+            "$HOME/Library/Developer/Xcode/Archives" \
+            "$HOME/Library/Developer/CoreSimulator/Devices" \
+            "$HOME/Library/Developer/CoreSimulator/Caches" \
+            "$HOME/Library/Caches/org.swift.swiftpm" \
+            "$HOME/Library/Caches/Homebrew" \
+            "$HOME/Library/Caches/pip" \
+            "/Library/Developer/CoreSimulator/Profiles/Runtimes" \
+            "/Library/Developer/CoreSimulator/Caches" || true
+
+          xcrun simctl delete unavailable 2>/dev/null || true
+          brew cleanup -s 2>/dev/null || true
+          df -h /
+
+          FREE=$(df -Pk "$RUNNER_TEMP" | awk 'NR==2 {print $4 * 1024}')
+          if [ "$FREE" -lt $((35 * 1024 * 1024 * 1024)) ]; then
+            echo "::error::Less than 35 GiB free before IPA build."
+            exit 1
+          fi
+
+      - name: Verify Xcode and Metal toolchain
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          xcodebuild -showsdks
+          xcodebuild -downloadComponent MetalToolchain
+
+      - name: Install IPA build dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          brew install python@3.12 xcodegen zstd glslang
+
+          BASE_PY="$(brew --prefix python@3.12)/bin/python3.12"
+          "$BASE_PY" -m venv "$RUNNER_TEMP/guilty-gear-venv"
+          PY="$RUNNER_TEMP/guilty-gear-venv/bin/python"
+
+          "$PY" -m pip install --upgrade pip
+          "$PY" -m pip install \
+            lz4 \
+            "capstone>=5,<6" \
+            fonttools \
+            nsz \
+            zbic \
+            "backports.zstd; python_version < '3.14'"
+
+          "$PY" -m pip cache purge || true
+          brew cleanup -s || true
+          rm -rf "$HOME/Library/Caches/pip" "$HOME/Library/Caches/Homebrew"
+
+          echo "PYTHON_BIN=$PY" >> "$GITHUB_ENV"
+
+      - name: Download and extract prepared USA game from Ports
+        env:
+          GH_TOKEN: ${{ secrets.HINOKAMI_STORAGE_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$GH_TOKEN" || {
+            echo "::error::Missing HINOKAMI_STORAGE_TOKEN secret."
+            exit 1
+          }
+
+          gh api "repos/WavyKisuke/Ports/releases/tags/$STORAGE_TAG" \
+            > "$RUNNER_TEMP/release.json"
+
+          python3 - "$RUNNER_TEMP/release.json" "$RUNNER_TEMP" <<'PY'
+          import json, pathlib, shutil, subprocess, sys, os
+
+          manifest = json.load(open(sys.argv[1]))
+          dest = pathlib.Path(sys.argv[2])
+          prefix = os.environ["ARCHIVE_PREFIX"]
+
+          assets = sorted(
+              [a for a in manifest.get("assets", [])
+               if a["name"].startswith(prefix)],
+              key=lambda a: a["name"]
+          )
+
+          if not assets:
+              raise SystemExit("No prepared Universal Game archive parts found.")
+
+          if len({a["name"] for a in assets}) != len(assets):
+              raise SystemExit("Duplicate archive part names.")
+
+          free = shutil.disk_usage(dest).free
+          print(f"Archive parts: {len(assets)}")
+          print(f"Free disk: {free / 1024**3:.2f} GiB")
+
+          if free < 35 * 1024**3:
+              raise SystemExit("Insufficient macOS disk space.")
+
+          zstd = subprocess.Popen(
+              ["zstd", "-d", "-c"],
+              stdin=subprocess.PIPE,
+              stdout=subprocess.PIPE
+          )
+          tar = subprocess.Popen(
+              ["tar", "-xf", "-", "-C", str(dest)],
+              stdin=zstd.stdout
+          )
+          zstd.stdout.close()
+
+          try:
+              for asset in assets:
+                  expected = int(asset["size"])
+                  print(f"Streaming {asset['name']} ({expected:,} bytes)")
+                  proc = subprocess.Popen(
+                      ["gh", "api", "-H", "Accept: application/octet-stream",
+                       f"repos/WavyKisuke/Ports/releases/assets/{asset['id']}"],
+                      stdout=subprocess.PIPE
+                  )
+                  actual = 0
+                  while True:
+                      chunk = proc.stdout.read(8 * 1024 * 1024)
+                      if not chunk:
+                          break
+                      zstd.stdin.write(chunk)
+                      actual += len(chunk)
+                  proc.stdout.close()
+                  if proc.wait() != 0 or actual != expected:
+                      raise RuntimeError(f"Download verification failed: {asset['name']}")
+                  print(f"Verified {asset['name']}: {actual:,} bytes")
+
+              zstd.stdin.close()
+              if zstd.wait() != 0:
+                  raise RuntimeError("Zstandard extraction failed.")
+              if tar.wait() != 0:
+                  raise RuntimeError("Tar extraction failed.")
+          except Exception:
+              for p in (zstd, tar):
+                  if p.poll() is None:
+                      p.kill()
+                  p.wait()
+              raise
+
+          print("Prepared game archive extracted.")
+          PY
+
+      - name: Validate prepared USA game
+        shell: bash
+        run: |
+          set -euo pipefail
+          BUILD="$RUNNER_TEMP/${GAME_TITLE_ID}_build"
+          VERSION="$BUILD/extract/$PACKAGE_VERSION"
+
+          test -s "$VERSION/ExeFS/main"
+          test -s "$VERSION/ExeFS/main.npdm"
+          test -s "$VERSION/RomFS.img"
+
+          echo "Prepared build:"
+          du -sh "$BUILD"
+          echo "RomFS:"
+          ls -lh "$VERSION/RomFS.img"
+          df -h "$RUNNER_TEMP"
+
+      - name: Build unsigned iOS IPA
+        shell: bash
+        run: |
+          set -euo pipefail
+          BUILD="$RUNNER_TEMP/${GAME_TITLE_ID}_build"
+          mkdir -p "$RUNNER_TEMP/output"
+
+          "$PYTHON_BIN" scripts/build_ipa_from_nsp.py "$BUILD" \
+            --title-id "$GAME_TITLE_ID" \
+            --package "$PACKAGE_VERSION" \
+            --platform ios \
+            --gpu none \
+            --allow-other-metal \
+            --romfs separate \
+            --keep-extracted \
+            --out "$RUNNER_TEMP/output/Guilty-Gear-Strive-USA.ipa" \
+            --progress lines
+
+      - name: Verify IPA
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          IPA="$RUNNER_TEMP/output/Guilty-Gear-Strive-USA.ipa"
+          if [ ! -s "$IPA" ]; then
+            echo "::error::IPA was not produced."
+            exit 1
+          fi
+          unzip -t "$IPA" | tail -3
+          shasum -a 256 "$IPA"
+          ls -lh "$IPA"
+
+      - name: Upload USA IPA artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Guilty-Gear-Strive-USA-IPA
+          path: ${{ runner.temp }}/output/Guilty-Gear-Strive-USA.ipa
+          if-no-files-found: warn
+          compression-level: 0
+          retention-days: 90
+
+      - name: macOS disk report
+        if: always()
+        run: df -h "$RUNNER_TEMP"
