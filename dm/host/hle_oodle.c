@@ -254,7 +254,7 @@ typedef int32_t (*lz5_fn)(const void *, void *, int32_t, int32_t);
 // The decoder may be linked into main or another statically linked game module (for example subsdk0).
 // Search every module that is already loaded; do not call into an NRO before the game has loaded it.
 static struct { const char *name; oodle_fn oodle; lz5_fn lz5; uint64_t off; const module_t *module; } g_dec;
-static void dec_find(const char *mode) {
+static int dec_find(const char *mode) {
     for (int i = 0; i < g_nmod; i++) {
         module_t *m = &g_mod[i];
         if (m->nro && !m->loaded) continue;
@@ -287,7 +287,8 @@ static void dec_find(const char *mode) {
             return;
         }
     }
-    die("%s: no LZ5 or Oodle decoder found in any loaded game module (%d modules)", mode, g_nmod);
+    LOG("%s: no LZ5 or Oodle decoder found in any loaded game module (%d modules)", mode, g_nmod);
+    return 0;
 }
 static int64_t dec_run(const void *c, int64_t cl, void *r, int64_t rl, void *scratch, int64_t scratch_n, int legacy_lzna) {
     // LZNA (block decoder 5) predates Oodle's fuzz-safe API. The offline ZIP reader requests this only for an LZNA entry from the extracted game.
@@ -303,7 +304,7 @@ static uint32_t rd32(FILE *f) { uint32_t v = 0; if (fread(&v, 4, 1, f) != 1) die
 void dm_oodle_job_maybe(void) {
     const char *job = getenv("DM_OODLE_JOB");
     if (!job || !*job) return;
-    dec_find("DM_OODLE_JOB");
+    if (!dec_find("DM_OODLE_JOB")) die("DM_OODLE_JOB: no LZ5 or Oodle decoder found in any loaded game module");
     LOG("DM_OODLE_JOB: %s in %s at +%#llx", g_dec.name, g_dec.module ? g_dec.module->name : "?", (unsigned long long)g_dec.off);
     FILE *in = fopen(job, "rb"); if (!in) die("DM_OODLE_JOB: cannot open %s", job);
     if (rd32(in) != 0x4a4f4d44) die("DM_OODLE_JOB: %s is not a job file", job);
@@ -340,7 +341,15 @@ static void write_all(int fd, const void *p, size_t n) {
 // and returns -1 before that
 void dm_oodle_serve_maybe(int late) {
     if (!getenv("DM_OODLE_SERVE")) return;
-    dec_find("DM_OODLE_SERVE");
+    if (!dec_find("DM_OODLE_SERVE")) {
+        // The first call is before nnosInitialize and before the SDK loads its NROs.
+        // A decoder linked into an NRO may only become visible after module constructors.
+        if (!late) {
+            LOG("DM_OODLE_SERVE: no decoder loaded before SDK startup; retrying after module constructors");
+            return;
+        }
+        die("DM_OODLE_SERVE: no LZ5 or Oodle decoder found after module constructors (%d modules)", g_nmod);
+    }
     if (late != (g_dec.lz5 != NULL)) return;
     enum { SLACK = 0x10000 };
     size_t scratch_n = 16u << 20; uint8_t *scratch = malloc(scratch_n), *comp = NULL, *raw = NULL; size_t comp_cap = 0, raw_cap = 0; uint64_t n = 0, bad = 0;   // the decoder's work memory, as for a job
