@@ -42,7 +42,7 @@ env:
 jobs:
   prepare:
     name: Linux - download, merge, extract and publish prepared build
-    if: ${{ inputs.build_mode != 'ipa_only' && inputs.build_mode != 'macos_only' && inputs.build_mode != 'img_only' }}
+    if: ${{ false }}
     runs-on: ubuntu-latest
     timeout-minutes: 360
     outputs:
@@ -307,7 +307,7 @@ jobs:
   build_img_linux:
     name: Linux - restore prepared build and publish matching IMG only
     needs: prepare
-    if: ${{ always() && inputs.build_mode == 'img_only' }}
+    if: ${{ false }}
     runs-on: ubuntu-latest
     timeout-minutes: 360
     steps:
@@ -409,7 +409,7 @@ jobs:
   build_macos:
     name: macOS - build IPA and/or matching RomFS IMG
     needs: prepare
-    if: ${{ always() && inputs.build_mode != 'img_only' && (needs.prepare.result == 'success' || inputs.build_mode == 'macos_only' || inputs.build_mode == 'ipa_only') }}
+    if: ${{ always() }}
     runs-on: groundbox-macos
     timeout-minutes: 15
     steps:
@@ -492,8 +492,8 @@ jobs:
         id: restore
         env:
           GH_TOKEN: ${{ secrets.HINOKAMI_STORAGE_TOKEN }}
-          STORAGE_TAG: ${{ (inputs.build_mode == 'ipa_only' || inputs.build_mode == 'macos_only' || inputs.build_mode == 'img_only') && inputs.ports_release_tag || needs.prepare.outputs.storage_tag }}
-          UPDATE_VERSION: ${{ (inputs.build_mode == 'ipa_only' || inputs.build_mode == 'macos_only' || inputs.build_mode == 'img_only') && inputs.update_version || needs.prepare.outputs.update_version }}
+          STORAGE_TAG: ${{ inputs.ports_release_tag }}
+          UPDATE_VERSION: ${{ inputs.update_version }}
         shell: bash
         run: |
           set -euo pipefail
