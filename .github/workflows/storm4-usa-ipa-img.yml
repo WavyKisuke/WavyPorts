@@ -572,7 +572,6 @@ jobs:
           print(f"Free disk after restore: {shutil.disk_usage(dest).free/1024**3:.1f} GiB",flush=True)
           PY
           echo "BUILD_DIR=$RUNNER_TEMP/$GAME_TITLE_ID"_build >> "$GITHUB_ENV"
-          echo "STORM4_UPDATE_VERSION=$UPDATE_VERSION" >> "$GITHUB_ENV"
           du -sh "$RUNNER_TEMP/$GAME_TITLE_ID"_build
           df -h "$RUNNER_TEMP"
           FREE_KB="$(df -Pk "$RUNNER_TEMP" | awk 'NR==2 {print $4}')"
