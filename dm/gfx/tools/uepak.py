@@ -459,11 +459,12 @@ class Pak:
         if not e['method']: return self.read_at(cast(int, e['off']) + self.stored_header, e['size'], e['encrypted'])
         import zlib
         bad = (zlib.error,)   # a block its decoder refuses
-        if e['method'] == 'Zlib': decode = zlib_block
-        elif e['method'] == 'Zstd':
+        method = e['method'].casefold()   # UE writers may preserve lowercase method names (Guilty Gear Strive: "zstd").
+        if method == 'zlib': decode = zlib_block
+        elif method in ('zstd', 'zstandard'):
             zstd = zstd_mod()
             decode = zstd_block; bad = (zstd.ZstdError,)
-        elif e['method'] == 'LZ4': decode = lz4_block; bad = (ValueError,)
+        elif method == 'lz4': decode = lz4_block; bad = (ValueError,)
         elif not decode: raise ValueError(f'{path} is {e["method"]}-compressed in the pak')
         out, left = [], raw
         bsz = left if len(e['blocks']) == 1 else cast(int, e['block_size'])
