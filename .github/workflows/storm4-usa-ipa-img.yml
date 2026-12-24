@@ -12,7 +12,7 @@ on:
           - ipa_only
           - macos_only
           - img_only
-        default: full_pipeline
+        default: ipa_only
       ports_release_tag:
         description: "Existing prepared Storm 4 release tag in WavyKisuke/Ports (used when Skip Linux is enabled)"
         required: false
@@ -417,6 +417,24 @@ jobs:
         uses: actions/checkout@v4
         with:
           persist-credentials: false
+
+      - name: Confirm dispatch mode and macOS runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "Selected build mode: ${{ inputs.build_mode }}"
+          echo "Runner: $RUNNER_NAME ($RUNNER_OS)"
+          echo "Requested runner label: groundbox-macos"
+          if [ "$RUNNER_OS" != "macOS" ]; then
+            echo "::error::Storm 4 IPA builds must run on the Groundbox macOS runner."
+            exit 1
+          fi
+          {
+            echo "## Storm 4 build selection"
+            echo "- Build mode: ${{ inputs.build_mode }}"
+            echo "- Runner: $RUNNER_NAME ($RUNNER_OS)"
+            echo "- Linux extraction: ${{ inputs.build_mode == 'ipa_only' && 'skipped (IPA-only mode)' || 'eligible according to selected mode' }}"
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Reclaim macOS runner disk space
         shell: bash
