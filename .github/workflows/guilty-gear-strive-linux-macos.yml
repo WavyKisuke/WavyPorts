@@ -1,4 +1,4 @@
-name: Guilty Gear Strive USA - IPA Only (GitHub-hosted macOS)
+name: Guilty Gear Strive USA - IPA Only (GitHub-hosted Xcode 27)
 
 on:
   workflow_dispatch:
@@ -21,7 +21,7 @@ env:
 jobs:
   build_ipa:
     name: macOS - build iOS IPA
-    runs-on: macos-15
+    runs-on: xcode-27
     timeout-minutes: 360
 
     steps:
@@ -60,6 +60,7 @@ jobs:
       - name: Verify Xcode and Metal
         run: |
           set -euo pipefail
+          sw_vers
           xcodebuild -version
           xcodebuild -showsdks
           xcodebuild -downloadComponent MetalToolchain
