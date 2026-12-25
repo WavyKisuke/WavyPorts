@@ -1,4 +1,4 @@
-name: Guilty Gear Strive USA - IPA Only (Ground Box macOS)
+name: Guilty Gear Strive USA - IPA Only (GitHub-hosted macOS)
 
 on:
   workflow_dispatch:
@@ -21,7 +21,7 @@ env:
 jobs:
   build_ipa:
     name: macOS - build iOS IPA
-    runs-on: groundbox-macos
+    runs-on: macos-15
     timeout-minutes: 360
 
     steps:
