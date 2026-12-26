@@ -24,7 +24,7 @@ name: Universal IPA Builder (Windows + Linux)
 # dm/games. Package layout uses the normal NSP path.
 #
 # Required repository secrets:
-#   PORTS_TOKEN  read access to WavyKisuke/Ports (prepared release and
+#   HINOKAMI_STORAGE_TOKEN (or PORTS_TOKEN)  read access to WavyKisuke/Ports (prepared release and
 #                the Apple tools release; still needed with a direct link)
 #   PROD_KEYS    contents of your own prod.keys (package layout only)
 
@@ -142,7 +142,7 @@ jobs:
           if ($env:PREPARED_URL -and ($env:PREPARED_URL -notmatch '^https://[^/@\s]+(/[^\s]*)?$')) { throw "prepared_build_url must be an https link without embedded credentials." }
           # PORTS_TOKEN is still required with a direct link: the Apple
           # tools (Metal tools + Xcode) come from the Ports Tools release.
-          if (-not $env:GH_TOKEN) { throw "Missing PORTS_TOKEN secret with read access to WavyKisuke/Ports (needed for the Apple tools release)." }
+          if (-not $env:GH_TOKEN) { throw "Missing HINOKAMI_STORAGE_TOKEN/PORTS_TOKEN secret with read access to WavyKisuke/Ports (needed for the Apple tools release)." }
           if (-not $env:PROD_KEYS_CONTENT) { Write-Host "::warning::No PROD_KEYS secret: extracted layouts build without it, a package-layout archive will fail at staging." }
 
       - name: Free Windows runner disk space
@@ -173,7 +173,7 @@ jobs:
         shell: pwsh
         run: |
           python -m pip install --upgrade pip
-          python -m pip install lz4 "capstone>=5,<6" fonttools pillow unicorn zbic "backports.zstd; python_version < '3.14'"
+          python -m pip install lz4 "capstone>=5,<6" fonttools pillow unicorn zbic nsz cryptography "backports.zstd; python_version < '3.14'"
 
       # WavyPorts ships only the Mac NativeAOT translator apphost; the
       # Windows/Linux driver runs the same source as a .NET DLL, so build
@@ -184,7 +184,7 @@ jobs:
         run: |
           $sha = python dm/gfx/tools/dmsh_chain.py --xlate-source-sha
           if ($LASTEXITCODE -ne 0 -or -not $sha) { throw "Could not compute the dmsh_xlate source digest." }
-          dotnet publish dm/gfx/tools/dmsh_xlate/dmsh_xlate.csproj -c Release -p:PublishAot=false "-p:XlateSourceSha=$sha" -o dm/gfx/tools/dmsh_xlate_bin --nologo
+          dotnet publish dm/gfx/tools/dmsh_xlate/dmsh_xlate.csproj -c Release -p:PublishAot=false -p:UseAppHost=false "-p:XlateSourceSha=$sha" -o dm/gfx/tools/dmsh_xlate_bin --nologo
           if ($LASTEXITCODE -ne 0) { throw "Building the shader translator DLLs failed." }
           if (-not (Test-Path dm/gfx/tools/dmsh_xlate_bin/dmsh_xlate.dll)) { throw "dmsh_xlate.dll was not produced." }
           $embedded = dotnet dm/gfx/tools/dmsh_xlate_bin/dmsh_xlate.dll --source-sha
@@ -338,10 +338,11 @@ jobs:
         id: shader-cache
         uses: actions/cache/restore@v4
         with:
+          enableCrossOsArchive: true
           path: |
             ${{ runner.temp }}/prepared/stage/*_build/shader/cache
             ${{ runner.temp }}/prepared/stage/*_build/shader/ios
-          key: shader-${{ runner.os }}-${{ inputs.title_id }}-${{ inputs.package_version }}-${{ hashFiles('dm/gfx/tools/dmsh_*.py', 'dm/gfx/tools/dmsh_chain.lock', 'dm/gfx/tools/own_compilers.py', 'dm/ios/tools/ios_metal.py', 'dm/gfx/nvn/dmsh_chain.h') }}
+          key: shader-${{ runner.os }}-${{ inputs.title_id }}-${{ inputs.package_version }}-${{ hashFiles('dm/gfx/tools/dmsh_*.py', 'dm/gfx/tools/dmsh_chain.lock', 'dm/gfx/tools/own_compilers.py', 'dm/gfx/tools/shader_split.py', 'dm/gfx/tools/tool_lock.py', 'dm/gfx/tools/dmsh_xlate/Program.cs', 'dm/ios/tools/ios_metal.py', 'dm/gfx/nvn/dmsh_chain.h') }}
           restore-keys: |
             shader-${{ runner.os }}-${{ inputs.title_id }}-${{ inputs.package_version }}-
             shader-Linux-${{ inputs.title_id }}-${{ inputs.package_version }}-
@@ -380,6 +381,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
+          overwrite: true
           name: shader-shard-Windows-${{ matrix.shard }}
           path: |
             ${{ runner.temp }}/prepared/stage/*_build/shader/cache
@@ -392,6 +394,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
+          overwrite: true
           name: ${{ inputs.output_name }}-Windows-diagnostics-shard-${{ matrix.shard }}
           path: |
             ${{ runner.temp }}/prepared/stage/*_build/logs/*.log
@@ -445,7 +448,7 @@ jobs:
           if ($env:PREPARED_URL -and ($env:PREPARED_URL -notmatch '^https://[^/@\s]+(/[^\s]*)?$')) { throw "prepared_build_url must be an https link without embedded credentials." }
           # PORTS_TOKEN is still required with a direct link: the Apple
           # tools (Metal tools + Xcode) come from the Ports Tools release.
-          if (-not $env:GH_TOKEN) { throw "Missing PORTS_TOKEN secret with read access to WavyKisuke/Ports (needed for the Apple tools release)." }
+          if (-not $env:GH_TOKEN) { throw "Missing HINOKAMI_STORAGE_TOKEN/PORTS_TOKEN secret with read access to WavyKisuke/Ports (needed for the Apple tools release)." }
           if (-not $env:PROD_KEYS_CONTENT) { Write-Host "::warning::No PROD_KEYS secret: extracted layouts build without it, a package-layout archive will fail at staging." }
 
       - name: Free Windows runner disk space
@@ -476,7 +479,7 @@ jobs:
         shell: pwsh
         run: |
           python -m pip install --upgrade pip
-          python -m pip install lz4 "capstone>=5,<6" fonttools pillow unicorn zbic "backports.zstd; python_version < '3.14'"
+          python -m pip install lz4 "capstone>=5,<6" fonttools pillow unicorn zbic nsz cryptography "backports.zstd; python_version < '3.14'"
 
       # WavyPorts ships only the Mac NativeAOT translator apphost; the
       # Windows/Linux driver runs the same source as a .NET DLL, so build
@@ -487,7 +490,7 @@ jobs:
         run: |
           $sha = python dm/gfx/tools/dmsh_chain.py --xlate-source-sha
           if ($LASTEXITCODE -ne 0 -or -not $sha) { throw "Could not compute the dmsh_xlate source digest." }
-          dotnet publish dm/gfx/tools/dmsh_xlate/dmsh_xlate.csproj -c Release -p:PublishAot=false "-p:XlateSourceSha=$sha" -o dm/gfx/tools/dmsh_xlate_bin --nologo
+          dotnet publish dm/gfx/tools/dmsh_xlate/dmsh_xlate.csproj -c Release -p:PublishAot=false -p:UseAppHost=false "-p:XlateSourceSha=$sha" -o dm/gfx/tools/dmsh_xlate_bin --nologo
           if ($LASTEXITCODE -ne 0) { throw "Building the shader translator DLLs failed." }
           if (-not (Test-Path dm/gfx/tools/dmsh_xlate_bin/dmsh_xlate.dll)) { throw "dmsh_xlate.dll was not produced." }
           $embedded = dotnet dm/gfx/tools/dmsh_xlate_bin/dmsh_xlate.dll --source-sha
@@ -641,10 +644,11 @@ jobs:
         id: shader-cache
         uses: actions/cache/restore@v4
         with:
+          enableCrossOsArchive: true
           path: |
             ${{ runner.temp }}/prepared/stage/*_build/shader/cache
             ${{ runner.temp }}/prepared/stage/*_build/shader/ios
-          key: shader-${{ runner.os }}-${{ inputs.title_id }}-${{ inputs.package_version }}-${{ hashFiles('dm/gfx/tools/dmsh_*.py', 'dm/gfx/tools/dmsh_chain.lock', 'dm/gfx/tools/own_compilers.py', 'dm/ios/tools/ios_metal.py', 'dm/gfx/nvn/dmsh_chain.h') }}
+          key: shader-${{ runner.os }}-${{ inputs.title_id }}-${{ inputs.package_version }}-${{ hashFiles('dm/gfx/tools/dmsh_*.py', 'dm/gfx/tools/dmsh_chain.lock', 'dm/gfx/tools/own_compilers.py', 'dm/gfx/tools/shader_split.py', 'dm/gfx/tools/tool_lock.py', 'dm/gfx/tools/dmsh_xlate/Program.cs', 'dm/ios/tools/ios_metal.py', 'dm/gfx/nvn/dmsh_chain.h') }}
           restore-keys: |
             shader-${{ runner.os }}-${{ inputs.title_id }}-${{ inputs.package_version }}-
             shader-Linux-${{ inputs.title_id }}-${{ inputs.package_version }}-
@@ -662,7 +666,7 @@ jobs:
         run: |
           $dirs = Get-ChildItem (Join-Path $env:RUNNER_TEMP "shard-artifacts") -Directory | ForEach-Object FullName
           if ($dirs.Count -lt 1) { throw "No shader shard artifacts downloaded." }
-          python win/merge_shader_shards.py (Join-Path $env:RUNNER_TEMP "prepared/stage/$env:TITLE_ID`_build/shader") $dirs
+          python win/merge_shader_shards.py (Join-Path $env:GAME_BUILD "shader") $dirs
           if ($LASTEXITCODE -ne 0) { throw "Merging shader shards failed." }
 
       - name: Write prod.keys
@@ -692,7 +696,7 @@ jobs:
 
           $romfsExact = Join-Path $env:GAME_BUILD "extract/$env:PACKAGE_VERSION/RomFS.img"
           $romfs = if (Test-Path $romfsExact) { Get-Item $romfsExact } else { Get-ChildItem $env:GAME_BUILD -Filter "RomFS.img" -File -Recurse | Sort-Object LastWriteTime -Descending | Select-Object -First 1 }
-          if ($romfs -and $env:OUTPUT_MODE -ne "ipa-only") { Copy-Item $romfs.FullName (Join-Path $out "$env:OUTPUT_NAME-RomFS.img") }
+          if ($romfs -and $env:OUTPUT_MODE -ne "ipa-only") { Move-Item $romfs.FullName (Join-Path $out "$env:OUTPUT_NAME-RomFS.img") }   # move, not copy: both mode otherwise holds the 15 GB image twice
           @"
           Install $env:OUTPUT_NAME.ipa (sign it with your usual tool), then open the app.
           The IPA already asks for Increased Memory Limit in its signature: keep/enable
@@ -724,6 +728,7 @@ jobs:
         if: always() && steps.shader-cache.outcome == 'success'
         uses: actions/cache/save@v4
         with:
+          enableCrossOsArchive: true
           path: |
             ${{ runner.temp }}/prepared/stage/*_build/shader/cache
             ${{ runner.temp }}/prepared/stage/*_build/shader/ios
@@ -756,6 +761,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
+          overwrite: true
           name: ${{ inputs.output_name }}-Windows
           path: |
             ${{ runner.temp }}/output/*.ipa
@@ -769,6 +775,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
+          overwrite: true
           name: ${{ inputs.output_name }}-Windows-diagnostics
           path: |
             ${{ runner.temp }}/prepared/stage/*_build/logs/*.log
@@ -836,7 +843,7 @@ jobs:
           # PORTS_TOKEN is still required with a direct link: the Apple
           # tools (Metal tools + Xcode) come from the Ports Tools release.
           if [ -z "${GH_TOKEN:-}" ]; then
-            echo "::error::Missing PORTS_TOKEN secret with read access to WavyKisuke/Ports (needed for the Apple tools release)."
+            echo "::error::Missing HINOKAMI_STORAGE_TOKEN/PORTS_TOKEN secret with read access to WavyKisuke/Ports (needed for the Apple tools release)."
             exit 1
           fi
           if [ -z "${PROD_KEYS_CONTENT:-}" ]; then
@@ -849,6 +856,11 @@ jobs:
             exit 1
           fi
 
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
       - name: Install Linux toolchain, Wine, and Python dependencies
         shell: bash
         run: |
@@ -856,13 +868,13 @@ jobs:
           sudo dpkg --add-architecture i386
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            clang lld llvm glslang-tools cmake \
+            clang lld llvm glslang-tools spirv-tools cmake \
             wine wine64 wine32:i386 p7zip-full zstd cpio \
             fonts-dejavu-core fonts-liberation
           python3 -m venv "$RUNNER_TEMP/nxw-venv"
           "$RUNNER_TEMP/nxw-venv/bin/python" -m pip install --upgrade pip
           "$RUNNER_TEMP/nxw-venv/bin/python" -m pip install \
-            lz4 "capstone>=5,<6" fonttools pillow unicorn zbic "backports.zstd; python_version < '3.14'"
+            lz4 "capstone>=5,<6" fonttools pillow unicorn zbic nsz cryptography "backports.zstd; python_version < '3.14'"
           echo "$RUNNER_TEMP/nxw-venv/bin" >> "$GITHUB_PATH"
           df -h
 
@@ -880,7 +892,7 @@ jobs:
         run: |
           set -euo pipefail
           SHA=$(python3 dm/gfx/tools/dmsh_chain.py --xlate-source-sha)
-          dotnet publish dm/gfx/tools/dmsh_xlate/dmsh_xlate.csproj -c Release -p:PublishAot=false "-p:XlateSourceSha=$SHA" -o dm/gfx/tools/dmsh_xlate_bin --nologo
+          dotnet publish dm/gfx/tools/dmsh_xlate/dmsh_xlate.csproj -c Release -p:PublishAot=false -p:UseAppHost=false "-p:XlateSourceSha=$SHA" -o dm/gfx/tools/dmsh_xlate_bin --nologo
           test -f dm/gfx/tools/dmsh_xlate_bin/dmsh_xlate.dll
           EMBEDDED=$(dotnet dm/gfx/tools/dmsh_xlate_bin/dmsh_xlate.dll --source-sha)
           test "$EMBEDDED" = "$SHA"
@@ -1045,10 +1057,11 @@ jobs:
         id: shader-cache
         uses: actions/cache/restore@v4
         with:
+          enableCrossOsArchive: true
           path: |
             ${{ runner.temp }}/prepared/stage/*_build/shader/cache
             ${{ runner.temp }}/prepared/stage/*_build/shader/ios
-          key: shader-${{ runner.os }}-${{ inputs.title_id }}-${{ inputs.package_version }}-${{ hashFiles('dm/gfx/tools/dmsh_*.py', 'dm/gfx/tools/dmsh_chain.lock', 'dm/gfx/tools/own_compilers.py', 'dm/ios/tools/ios_metal.py', 'dm/gfx/nvn/dmsh_chain.h') }}
+          key: shader-${{ runner.os }}-${{ inputs.title_id }}-${{ inputs.package_version }}-${{ hashFiles('dm/gfx/tools/dmsh_*.py', 'dm/gfx/tools/dmsh_chain.lock', 'dm/gfx/tools/own_compilers.py', 'dm/gfx/tools/shader_split.py', 'dm/gfx/tools/tool_lock.py', 'dm/gfx/tools/dmsh_xlate/Program.cs', 'dm/ios/tools/ios_metal.py', 'dm/gfx/nvn/dmsh_chain.h') }}
           restore-keys: |
             shader-${{ runner.os }}-${{ inputs.title_id }}-${{ inputs.package_version }}-
             shader-Windows-${{ inputs.title_id }}-${{ inputs.package_version }}-
@@ -1116,6 +1129,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
+          overwrite: true
           name: shader-shard-Linux-${{ matrix.shard }}
           path: |
             ${{ runner.temp }}/prepared/stage/*_build/shader/cache
@@ -1128,6 +1142,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
+          overwrite: true
           name: ${{ inputs.output_name }}-Linux-diagnostics-shard-${{ matrix.shard }}
           path: |
             ${{ runner.temp }}/prepared/stage/*_build/logs/*.log
@@ -1192,7 +1207,7 @@ jobs:
           # PORTS_TOKEN is still required with a direct link: the Apple
           # tools (Metal tools + Xcode) come from the Ports Tools release.
           if [ -z "${GH_TOKEN:-}" ]; then
-            echo "::error::Missing PORTS_TOKEN secret with read access to WavyKisuke/Ports (needed for the Apple tools release)."
+            echo "::error::Missing HINOKAMI_STORAGE_TOKEN/PORTS_TOKEN secret with read access to WavyKisuke/Ports (needed for the Apple tools release)."
             exit 1
           fi
           if [ -z "${PROD_KEYS_CONTENT:-}" ]; then
@@ -1205,6 +1220,11 @@ jobs:
             exit 1
           fi
 
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
       - name: Install Linux toolchain, Wine, and Python dependencies
         shell: bash
         run: |
@@ -1212,13 +1232,13 @@ jobs:
           sudo dpkg --add-architecture i386
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            clang lld llvm glslang-tools cmake \
+            clang lld llvm glslang-tools spirv-tools cmake \
             wine wine64 wine32:i386 p7zip-full zstd cpio \
             fonts-dejavu-core fonts-liberation
           python3 -m venv "$RUNNER_TEMP/nxw-venv"
           "$RUNNER_TEMP/nxw-venv/bin/python" -m pip install --upgrade pip
           "$RUNNER_TEMP/nxw-venv/bin/python" -m pip install \
-            lz4 "capstone>=5,<6" fonttools pillow unicorn zbic "backports.zstd; python_version < '3.14'"
+            lz4 "capstone>=5,<6" fonttools pillow unicorn zbic nsz cryptography "backports.zstd; python_version < '3.14'"
           echo "$RUNNER_TEMP/nxw-venv/bin" >> "$GITHUB_PATH"
           df -h
 
@@ -1236,7 +1256,7 @@ jobs:
         run: |
           set -euo pipefail
           SHA=$(python3 dm/gfx/tools/dmsh_chain.py --xlate-source-sha)
-          dotnet publish dm/gfx/tools/dmsh_xlate/dmsh_xlate.csproj -c Release -p:PublishAot=false "-p:XlateSourceSha=$SHA" -o dm/gfx/tools/dmsh_xlate_bin --nologo
+          dotnet publish dm/gfx/tools/dmsh_xlate/dmsh_xlate.csproj -c Release -p:PublishAot=false -p:UseAppHost=false "-p:XlateSourceSha=$SHA" -o dm/gfx/tools/dmsh_xlate_bin --nologo
           test -f dm/gfx/tools/dmsh_xlate_bin/dmsh_xlate.dll
           EMBEDDED=$(dotnet dm/gfx/tools/dmsh_xlate_bin/dmsh_xlate.dll --source-sha)
           test "$EMBEDDED" = "$SHA"
@@ -1401,10 +1421,11 @@ jobs:
         id: shader-cache
         uses: actions/cache/restore@v4
         with:
+          enableCrossOsArchive: true
           path: |
             ${{ runner.temp }}/prepared/stage/*_build/shader/cache
             ${{ runner.temp }}/prepared/stage/*_build/shader/ios
-          key: shader-${{ runner.os }}-${{ inputs.title_id }}-${{ inputs.package_version }}-${{ hashFiles('dm/gfx/tools/dmsh_*.py', 'dm/gfx/tools/dmsh_chain.lock', 'dm/gfx/tools/own_compilers.py', 'dm/ios/tools/ios_metal.py', 'dm/gfx/nvn/dmsh_chain.h') }}
+          key: shader-${{ runner.os }}-${{ inputs.title_id }}-${{ inputs.package_version }}-${{ hashFiles('dm/gfx/tools/dmsh_*.py', 'dm/gfx/tools/dmsh_chain.lock', 'dm/gfx/tools/own_compilers.py', 'dm/gfx/tools/shader_split.py', 'dm/gfx/tools/tool_lock.py', 'dm/gfx/tools/dmsh_xlate/Program.cs', 'dm/ios/tools/ios_metal.py', 'dm/gfx/nvn/dmsh_chain.h') }}
           restore-keys: |
             shader-${{ runner.os }}-${{ inputs.title_id }}-${{ inputs.package_version }}-
             shader-Windows-${{ inputs.title_id }}-${{ inputs.package_version }}-
@@ -1421,7 +1442,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          python3 win/merge_shader_shards.py "$RUNNER_TEMP/prepared/stage/${TITLE_ID}_build/shader" "$RUNNER_TEMP"/shard-artifacts/*/
+          python3 win/merge_shader_shards.py "$GAME_BUILD/shader" "$RUNNER_TEMP"/shard-artifacts/*/
 
       - name: Write prod.keys
         shell: bash
@@ -1478,7 +1499,7 @@ jobs:
             ROMFS_IMG=$(find "$GAME_BUILD" -type f -name "RomFS.img" -print -quit)
           fi
           if [ -n "$ROMFS_IMG" ] && [ "$OUTPUT_MODE" != "ipa-only" ]; then
-            cp "$ROMFS_IMG" "$OUT_DIR/${OUTPUT_NAME}-RomFS.img"
+            mv "$ROMFS_IMG" "$OUT_DIR/${OUTPUT_NAME}-RomFS.img"   # move, not copy: both mode otherwise holds the 15 GB image twice
           fi
           cat > "$OUT_DIR/INSTALL.txt" <<EOF
           Install ${OUTPUT_NAME}.ipa (sign it with your usual tool), then open the app.
@@ -1522,6 +1543,7 @@ jobs:
         if: always() && steps.shader-cache.outcome == 'success'
         uses: actions/cache/save@v4
         with:
+          enableCrossOsArchive: true
           path: |
             ${{ runner.temp }}/prepared/stage/*_build/shader/cache
             ${{ runner.temp }}/prepared/stage/*_build/shader/ios
@@ -1551,6 +1573,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
+          overwrite: true
           name: ${{ inputs.output_name }}-Linux
           path: |
             ${{ runner.temp }}/output/*.ipa
@@ -1564,6 +1587,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
+          overwrite: true
           name: ${{ inputs.output_name }}-Linux-diagnostics
           path: |
             ${{ runner.temp }}/prepared/stage/*_build/logs/*.log
