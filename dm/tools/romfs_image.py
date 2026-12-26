@@ -29,7 +29,8 @@ ARTIFACTS = {b'.listing'}
 
 def guest(parent, name):
     if not name.startswith('.dm-case-'): return name
-    r = subprocess.run(['xattr', '-p', GUEST_NAME, os.path.join(parent, name)], capture_output=True, text=True)
+    try: r = subprocess.run(['xattr', '-p', GUEST_NAME, os.path.join(parent, name)], capture_output=True, text=True)
+    except OSError: return name   # no xattr tool (Windows/Linux runners): the case-collision name stands
     return r.stdout.rstrip('\n') if r.returncode == 0 else name
 
 

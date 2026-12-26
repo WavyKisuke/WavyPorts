@@ -11,7 +11,9 @@
 # It only saves work: a damaged file costs the work it held and is made anew, and a full drive is one [RED] line. An entry is written and read whole, so its file is never seen half written.
 # Names, as in the folder this replaces: metallib/<target>/<digest>[_x].metallib (dmsh_mtlcache.py), shader/<digest>/<mac|ios>/<output>, index/<key>.json, variant/<digest>/<file> (dmsh_build.py).
 # Not part of the translation chain: it decides no output (dmsh_chain.py), like dmsh_mtlcache.py.
-import contextlib, fcntl, hashlib, json, multiprocessing, os, re, shutil, sqlite3, sys, tarfile, threading, time
+import contextlib, hashlib, json, multiprocessing, os, re, shutil, sqlite3, sys, tarfile, threading, time
+try: import fcntl
+except ImportError: fcntl = None   # Windows: no flock; SQLite's own locking still serializes writers, the lease/trim locks are skipped
 from pathlib import Path
 
 _TOOLS = str(Path(__file__).resolve().parent)
@@ -23,6 +25,9 @@ except ImportError: vol_space = None
 
 try: zstd = zstd_mod()
 except ImportError: zstd = None
+
+def _flock(f, op):
+    if fcntl is not None: fcntl.flock(f, op)
 
 # v2 schema stores (codec, payload) instead of v1's raw (data) column so older checkouts fail closed with "no such column: b.data" instead of reading Zstd bytes as raw libraries.
 SCHEMA = ('CREATE TABLE IF NOT EXISTS blob(id INTEGER PRIMARY KEY, hash BLOB UNIQUE NOT NULL, codec INTEGER NOT NULL, payload BLOB NOT NULL)',
@@ -204,7 +209,7 @@ class Store(_Files):
             # The writer keeps its own lease, independent of the harness: a killed harness may leave its builder (and forked workers) alive.
             os.makedirs(os.path.dirname(os.path.abspath(self.path)), exist_ok=True)
             self.use_lock = open(self.path + '.lock', 'a')
-            fcntl.flock(self.use_lock, fcntl.LOCK_SH)
+            _flock(self.use_lock, fcntl.LOCK_SH if fcntl else 0)
         own = os.path.realpath(self.path)
         sources = generations(source) if source and os.path.isdir(source) else [source] if source else []
         self.readonly = _ReadOnly([p for p in sources if os.path.realpath(p) != own], say) if source else None
@@ -554,7 +559,7 @@ def bounded(path, limit, say=print, *, legacy=None):
     path = Path(path); path.parent.mkdir(parents=True, exist_ok=True)
     with open(str(path) + '.lock', 'a') as lock:
         def trim():
-            try: fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            try: _flock(lock, (fcntl.LOCK_EX | fcntl.LOCK_NB) if fcntl else 0)
             except BlockingIOError: return
             try:
                 if legacy is not None: adopt(legacy, path, say)
@@ -562,12 +567,12 @@ def bounded(path, limit, say=print, *, legacy=None):
                     store = Store(path, say)
                     try: store.trim(limit() if callable(limit) else limit)
                     finally: store.close()
-            finally: fcntl.flock(lock, fcntl.LOCK_UN)
+            finally: _flock(lock, fcntl.LOCK_UN if fcntl else 0)
         trim()
-        fcntl.flock(lock, fcntl.LOCK_SH)
+        _flock(lock, fcntl.LOCK_SH if fcntl else 0)
         try: yield
         finally:
-            fcntl.flock(lock, fcntl.LOCK_UN)
+            _flock(lock, fcntl.LOCK_UN if fcntl else 0)
             trim()
 
 

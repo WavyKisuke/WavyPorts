@@ -12,7 +12,12 @@ instead of stopping on SIGTTIN). So the group is stopped here:
 
 A process that leaves the group itself (setsid, setpgid) is out of reach of group supervision: it is not listed, signalled or waited for (only a holder of the output is
 seen, by lines(), and fails the step unnamed)."""
-import codecs, ctypes, io, locale, os, selectors, signal, subprocess, sys, time
+import codecs, ctypes, io, locale, os, selectors, signal, subprocess, sys, threading, time
+
+WINDOWS = os.name == 'nt'   # no process groups/signals/selectors-on-pipes: the direct child is supervised alone (terminate/kill), descendants are not listed
+SIGKILL = getattr(signal, 'SIGKILL', signal.SIGTERM)
+SIGSTOP = getattr(signal, 'SIGSTOP', None)
+SIGCONT = getattr(signal, 'SIGCONT', None)
 
 GRACE = 5.0   # seconds the group has to end after the stopping signal, before SIGKILL
 DRAIN = 5.0   # seconds members may outlive the direct child's normal exit
@@ -27,6 +32,14 @@ if _libproc is not None:
 
 def members(pgid):
     """[(pid, name)] of the live processes in process group pgid; zombies are not members (they write nothing; the caller or launchd reaps them)"""
+    if WINDOWS:   # only whether the direct child (the group leader) still runs, by pid
+        k32 = ctypes.windll.kernel32
+        h = k32.OpenProcess(0x1000, False, pgid)   # PROCESS_QUERY_LIMITED_INFORMATION
+        if not h: return []
+        try:
+            code = ctypes.c_ulong(0)
+            return [(pgid, '?')] if k32.GetExitCodeProcess(h, ctypes.byref(code)) and code.value == 259 else []   # STILL_ACTIVE
+        finally: k32.CloseHandle(h)
     if _libproc is None:   # another system: only whether the group has a member, no names
         try: os.killpg(pgid, 0); return [(pgid, '?')]
         except ProcessLookupError: return []
@@ -65,13 +78,22 @@ class Group:
         return False
 
     def _signal(self, sig):
+        if sig is None: return   # SIGSTOP/SIGCONT on Windows: pause/resume are no-ops there
         if self.p.returncode is not None and not members(self.pgid): return   # its leader reaped and its members gone: the number may be another group's now
+        if WINDOWS:
+            if self.p.poll() is not None: return
+            try:
+                if sig == SIGKILL: self.p.kill()
+                elif sig == signal.SIGINT: os.kill(self.pgid, signal.CTRL_BREAK_EVENT)
+                else: self.p.terminate()
+            except OSError: pass
+            return
         try: os.killpg(self.pgid, sig)
         except (ProcessLookupError, PermissionError): pass   # every member gone, or only zombies left (macOS answers EPERM for those)
 
-    def pause(self): self._signal(signal.SIGSTOP); self.paused = True
+    def pause(self): self._signal(SIGSTOP); self.paused = True
 
-    def resume(self): self._signal(signal.SIGCONT); self.paused = False
+    def resume(self): self._signal(SIGCONT); self.paused = False
 
     def _gone(self, secs):   # waits up to secs for the group to end (reaping the direct child on the way); → whether it did
         end = time.monotonic() + secs
@@ -99,6 +121,34 @@ class Group:
         The direct child's exit is seen whether or not output comes; finish() then waits for the rest of the group"""
         out = self.p.stdout
         assert out is not None, 'lines() reads a group started with stdout=PIPE'
+        if WINDOWS:   # selectors take only sockets here: a reader thread feeds the same line splitting
+            import queue
+            q = queue.Queue()
+            def reader():
+                try:
+                    while True:
+                        data = os.read(out.fileno(), 65536)
+                        if not data: break
+                        q.put(data)
+                except OSError: pass
+                q.put(None)
+            threading.Thread(target=reader, daemon=True).start()
+            dec = io.IncrementalNewlineDecoder(codecs.getincrementaldecoder(locale.getpreferredencoding(False))(errors='replace'), translate=True)
+            buf, end = '', None
+            while True:
+                try: data = q.get(timeout=0.1)
+                except queue.Empty: data = b''
+                if data is None: break
+                if data:
+                    buf += dec.decode(data)
+                    *done, buf = buf.split('\n')
+                    for line in done: yield line + '\n'
+                if end is None and self.p.poll() is not None: end = time.monotonic() + self.drain
+                if end is not None and time.monotonic() >= end:
+                    self.stragglers.append((None, 'a process holding its output')); break
+            buf += dec.decode(b'', final=True)
+            if buf: yield buf
+            return
         fd = out.fileno()
         dec = io.IncrementalNewlineDecoder(codecs.getincrementaldecoder(locale.getpreferredencoding(False))(errors='replace'), translate=True)
         sel, buf, end, stopped = selectors.DefaultSelector(), '', None, False
@@ -150,7 +200,7 @@ def stop_all(groups, sig=signal.SIGTERM):
     except BaseException as e: late = e   # a second interrupt or SIGTERM: no more grace
     while True:   # each step can be repeated; an interrupt here only repeats it
         try:
-            for g in alive: g._signal(signal.SIGKILL)
+            for g in alive: g._signal(SIGKILL)
             for g in groups: g.p.wait()
             end = time.monotonic() + REAP
             while True:

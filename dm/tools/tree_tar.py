@@ -7,7 +7,9 @@
 #   tar and <folder>.gone       stopped while the pack removed the folder: the tar is complete, the rest goes
 #   <folder>.unpack, <tar>.part unfinished, they go
 # unpack takes a lock on the parent folder that pack releases: regress.py's chain builds share a game's compile cache with the NSP script, and neither may pack it under the other.
-import fcntl, os, shutil, subprocess, sys, time
+import os, shutil, subprocess, sys, time
+try: import fcntl
+except ImportError: fcntl = None   # Windows: no flock; the lock below is skipped, as on a drive without flock
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -30,7 +32,7 @@ def _remove(p):
 
 def _lock(folder, say=None):   # without say, it does not wait: False while another process holds the lock
     parent = str(Path(folder).parent)
-    if parent in _locks or not os.path.isdir(parent): return True
+    if fcntl is None or parent in _locks or not os.path.isdir(parent): return True
     fd = os.open(parent, os.O_RDONLY)
     try:
         try: fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
