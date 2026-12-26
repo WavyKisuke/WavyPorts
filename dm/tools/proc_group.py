@@ -34,6 +34,10 @@ def members(pgid):
     """[(pid, name)] of the live processes in process group pgid; zombies are not members (they write nothing; the caller or launchd reaps them)"""
     if WINDOWS:   # only whether the direct child (the group leader) still runs, by pid
         k32 = ctypes.windll.kernel32
+        k32.OpenProcess.restype = ctypes.c_void_p   # a HANDLE is pointer-sized; ctypes' default int return would truncate it
+        k32.OpenProcess.argtypes = [ctypes.c_ulong, ctypes.c_int, ctypes.c_ulong]
+        k32.GetExitCodeProcess.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_ulong)]
+        k32.CloseHandle.argtypes = [ctypes.c_void_p]
         h = k32.OpenProcess(0x1000, False, pgid)   # PROCESS_QUERY_LIMITED_INFORMATION
         if not h: return []
         try:
