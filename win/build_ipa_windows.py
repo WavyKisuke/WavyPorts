@@ -16,6 +16,16 @@ REPO = WIN.parent
 SHIM = WIN / 'pyshim'
 
 
+def merge_sdk_cuts(matched, auto):
+    """SDK-wide MATCH_CUTS cuts plus sdk_auto_cuts cuts at other offsets. Injecting any CUTS for a build makes
+    patch_nso.py skip MATCH_CUTS for it, so the injected table must carry the matched cuts too; where both
+    name one offset the reviewed matched cut wins (its 2 MB alignment over the auto-found 32 MB)."""
+    out, seen = list(matched), {c[0] for c in matched}
+    for c in auto:
+        if c[0] not in seen: out.append(c); seen.add(c[0])
+    return out
+
+
 def shader_workers(cpus=None, windows=None):
     """dmsh_build.py's J: each shader compile is mostly metal.exe/metallib.exe starting up, so oversubscribe
     the cores threefold on both routes (12 workers on a 4-core runner; Linux pays a Wine launch per tool on top)."""
@@ -99,8 +109,11 @@ def main():
         return exe
     up.find_nx_extract = find_nx_extract
 
-    # address-region cuts for an sdk build sdk_patches.py does not register (win/sdk_auto_cuts.py), for a game with virtual address memory: written beside the rewrite, read by the
-    # shim when patch_nso.py imports sdk_patches, and part of the rewrite's cache key (patch_files)
+    # address-region cuts for an sdk build with no registered CUTS, for a game with virtual address memory: the SDK-wide
+    # MATCH_CUTS rules of dm/tools/sdk_patches.py (which may define no CUTS table at all), plus win/sdk_auto_cuts.py cuts
+    # at offsets no rule matched (an unreviewed implementation). Written beside the rewrite as one CUTS table, read by
+    # the shim when patch_nso.py imports sdk_patches, and part of the rewrite's cache key (patch_files). The matched
+    # cuts ride along because a build present in CUTS skips MATCH_CUTS in patch_nso.py: auto cuts alone would lose them
     import sdk_auto_cuts, json
     orig_rewrite, orig_patch_files = up.rewrite, up.patch_files
     def rewrite(py, repo, exe_dir, out, env, logs, g, provisional=False):
@@ -109,14 +122,31 @@ def main():
         if jf.exists(): jf.unlink()
         if sdk.is_file() and int(g.get('sys_resource', '0') or '0', 0):
             sys.path.insert(0, str(REPO / 'dm/tools'))
-            import importlib; registered = importlib.import_module('sdk_patches').CUTS
+            import importlib; sp = importlib.import_module('sdk_patches')
+            registered = getattr(sp, 'CUTS', None) or {}
             bid = up.build_id(sdk)
             if bid not in registered:
-                _, cuts = sdk_auto_cuts.for_nso(sdk, log=up.say)
-                if cuts:
-                    jf.parent.mkdir(parents=True, exist_ok=True)
-                    jf.write_text(json.dumps({bid: [list(c) for c in cuts]}, indent=1), encoding='utf-8')
-                    up.say(f'sdk {bid[:12]} is not in dm/tools/sdk_patches.py: {len(cuts)} address-region cut(s) found in its code (win/sdk_auto_cuts.py)')
+                matched, alias_offs = [], set()
+                rules = (getattr(sp, 'MATCH_CUTS', None) or {}).get('sdk', [])
+                if rules:
+                    try:
+                        import nso, nso_match
+                        mod = nso.read(sdk)
+                        matched = nso_match.resolve(bytes(mod.image), mod.text_end, rules, report=lambda *a: None, red=False, alias_only=alias_offs)
+                    except Exception as e:
+                        up.say(f'sdk {bid[:12]}: SDK-wide MATCH_CUTS check failed ({type(e).__name__}: {e}); auto cuts only')
+                if alias_offs:
+                    # a matched alias_only cut must stay a MATCH_CUTS cut (the loader restores it under a 64 GB alias
+                    # region); injecting it as plain CUTS would lose that, so let patch_nso.py match it and skip auto
+                    up.say(f'sdk {bid[:12]}: {len(matched)} SDK-wide MATCH_CUTS cut(s) apply in patch_nso.py; auto cuts skipped')
+                else:
+                    _, auto = sdk_auto_cuts.for_nso(sdk, log=up.say)
+                    cuts = merge_sdk_cuts(matched, auto)
+                    if cuts:
+                        jf.parent.mkdir(parents=True, exist_ok=True)
+                        jf.write_text(json.dumps({bid: [list(c) for c in cuts]}, indent=1), encoding='utf-8')
+                        up.say(f'sdk {bid[:12]} has no registered CUTS: {len(matched)} SDK-wide MATCH_CUTS cut(s) and '
+                               f'{len(cuts) - len(matched)} auto cut(s) at other offsets (win/sdk_auto_cuts.py)')
         if jf.exists(): os.environ['NXW_AUTO_SDK_CUTS'] = env['NXW_AUTO_SDK_CUTS'] = str(jf)
         else: os.environ.pop('NXW_AUTO_SDK_CUTS', None); env.pop('NXW_AUTO_SDK_CUTS', None)
         # Mods (win/mods.py): <game folder>/mods, in the emulators' layout. Code patches -> rewriter cuts of the build they name, added to that build's registered cuts by the shim
