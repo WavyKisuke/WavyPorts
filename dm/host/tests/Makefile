@@ -38,6 +38,7 @@ run: $(B)/t_phone_motion $(B)/t_mii $(B)/t_net_eventfd $(B)/t_language $(B)/t_mo
 	$(B)/t_uecvar
 	$(B)/t_oodle
 	$(B)/t_ue_heap_span
+	$(B)/t_guest_as
 	$(B)/t_audren_work
 	$(B)/t_audren_layout
 	$(B)/t_swkbd
@@ -286,6 +287,9 @@ run: $(B)/t_fpslock
 $(B)/t_fpslock: t_fpslock.c ../hle_fpslock.c ../hle.h ../dm.h $(GAME_H) | $(B)
 	$(CLANG) -O1 -g -Wno-unused-function $(GINC) -o $@ t_fpslock.c
 run: $(B)/t_ue_heap_span
+$(B)/t_guest_as: t_guest_as.c ../guest_as.h | $(B)
+	$(CLANG) -O1 -Wall -Werror -o $@ t_guest_as.c
+run: $(B)/t_guest_as
 $(B)/t_ue_heap_span: t_ue_heap_span.c ../hle_uemalloc.c ../hle.h ../dm.h $(GAME_H) | $(B)
 	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function $(GINC) -o $@ t_ue_heap_span.c
 run: $(B)/t_uecvar
