@@ -42,6 +42,31 @@ if (os.name == 'nt' or os.environ.get('NXW_LINUX')) and not os.environ.get('NXW_
                 _time.sleep(0.05 * (i + 1))
     os.replace = _win_replace
 
+    # os.pread / os.pwrite as on POSIX: Windows Python has neither, and dmsh_build.py reads every shader record with
+    # os.pread (rec_of), pack_ipa.py copies reused entries with it. Seek + read/write under one lock: the shader
+    # finisher threads share one descriptor per package, so an unlocked seek would race. Only installed where missing.
+    if not hasattr(os, 'pread') or not hasattr(os, 'pwrite'):
+        import threading as _threading
+        _pread_lock = _threading.Lock()
+        def _pread(fd, n, offset):
+            with _pread_lock:
+                os.lseek(fd, offset, os.SEEK_SET)
+                chunks = []
+                while n > 0:
+                    b = os.read(fd, n)
+                    if not b: break
+                    chunks.append(b); n -= len(b)
+                return b''.join(chunks)
+        def _pwrite(fd, data, offset):
+            with _pread_lock:
+                os.lseek(fd, offset, os.SEEK_SET)
+                view = memoryview(data); done = 0
+                while done < len(view):
+                    done += os.write(fd, view[done:])
+                return done
+        if not hasattr(os, 'pread'): os.pread = _pread
+        if not hasattr(os, 'pwrite'): os.pwrite = _pwrite
+
     class _NoLib:
         def __getattr__(self, name): raise AttributeError(f'{name} (no process-wide C library on Windows)')
     class _CCCrypt:
