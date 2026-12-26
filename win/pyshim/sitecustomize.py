@@ -45,11 +45,18 @@ if (os.name == 'nt' or os.environ.get('NXW_LINUX')) and not os.environ.get('NXW_
     # os.pread / os.pwrite as on POSIX: Windows Python has neither, and dmsh_build.py reads every shader record with
     # os.pread (rec_of), pack_ipa.py copies reused entries with it. Seek + read/write under one lock: the shader
     # finisher threads share one descriptor per package, so an unlocked seek would race. Only installed where missing.
+    # The descriptor is put in binary mode first: one opened without O_BINARY is text mode on Windows, where read
+    # translates CRLF and stops at Ctrl-Z, so a shader record came back short with no control magic (WavyPorts run #8).
     if not hasattr(os, 'pread') or not hasattr(os, 'pwrite'):
         import threading as _threading
         _pread_lock = _threading.Lock()
+        def _binary(fd):
+            if hasattr(os, 'setmode'):
+                try: os.setmode(fd, os.O_BINARY)
+                except OSError: pass
         def _pread(fd, n, offset):
             with _pread_lock:
+                _binary(fd)
                 os.lseek(fd, offset, os.SEEK_SET)
                 chunks = []
                 while n > 0:
@@ -59,6 +66,7 @@ if (os.name == 'nt' or os.environ.get('NXW_LINUX')) and not os.environ.get('NXW_
                 return b''.join(chunks)
         def _pwrite(fd, data, offset):
             with _pread_lock:
+                _binary(fd)
                 os.lseek(fd, offset, os.SEEK_SET)
                 view = memoryview(data); done = 0
                 while done < len(view):
