@@ -99,6 +99,8 @@ static NSString *romfs_locate(NSString *prog) {   // prog: a game of several pro
     return nil;
 }
 
+int nxw_data_found(void) { return romfs_locate(nil) != nil; }   // win/ios/DataHelp.m: usable game data is already in Documents or the app
+
 // Add-on content (DLC): each DLC's RomFS image at <dir>/<index>.img (or a legacy <index>/ folder). Like the game files, Documents/aoc comes before <App>/aoc.
 // A DM_AOC_DIR that is already set (env.txt, the launch environment) wins. The host mounts and counts the DLC from DM_AOC_DIR (hle_fs.c, hle_misc.c)
 static void aoc_locate(void) {
