@@ -238,6 +238,16 @@ class OodleEmu(unittest.TestCase):
         mod, kind, off, _ = oodle_emu.find_decoder([self.module('main', exports={'LZ5_decompress_safe': 0x1234}), sub])
         self.assertEqual((mod.name, kind, off), ('main', 'LZ5_decompress_safe', 0x1234))
 
+    def test_no_decoder_dies_with_the_mac_hosts_wording(self):
+        # shader_split.py oodle_supposed treats a host that died saying 'no streaming decoder to find' as
+        # "this game has no decoder" (a blind Oodle-table candidate is then no table); any other wording
+        # made Guilty Gear Strive's zstd pak lose 5 particle .uassets as unreadable (WavyPorts run #7)
+        import contextlib, oodle_emu
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), self.assertRaises(SystemExit):
+            oodle_emu.find_decoder([self.module('main'), self.module('subsdk0')])
+        self.assertIn('no streaming decoder to find', err.getvalue())
+
     def test_windows_workflows_install_unicorn(self):
         # The emulated decoder (win/oodle_emu.py) imports Unicorn; a Windows job without it dies at the first compressed
         # pak entry and every split job reads as unreadable (Guilty Gear universal run #6, 51 files)
