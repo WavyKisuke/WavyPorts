@@ -23,6 +23,7 @@ HOST = DM / 'host'
 sys.path.insert(0, str(DM / 'tools'))
 import romfs as rfs   # the RomFS as a folder or as one DMROMFS1 image (nx_extract --romfs-image), read alike
 import romfs_image as rimg   # the identity line a separate build packs as romfs.id (dm/host/romfs_identity.h)
+import shader_lib   # an NVN game's libraries as one file b-<chain>.img beside/ instead of the folder b-<chain>/ (dm/tools/shader_lib.py)
 
 
 def t(msg): print(f'[{time.strftime("%H:%M:%S")}] {msg}', flush=True)
@@ -252,11 +253,46 @@ def make_icons(src, app):
 
 
 _LISTED = {}
+def library_has(lib):
+    """Whether the NVN library at lib (the folder b-<chain>/, its one file b-<chain>.img, or both --
+    shader_lib.view picks, as build_ipa.sh's lib_has does) holds a shader library. The upstream full
+    build packs the folder into the image and removes it, so a folder glob sees nothing (WavyPorts
+    run #10: merge and the full build passed, then this check died on shader/ios/b-<chain>)."""
+    return shader_lib.has_library(lib)
+
+
+def library_stamp(lib):
+    """The library's inputs.tsv lines, from the folder or inside the image; [] when it has none"""
+    stamp = shader_lib.view(lib) / 'inputs.tsv'
+    return stamp.read_text(encoding='utf-8').splitlines() if stamp.is_file() else []
+
+
+def library_part(lib, msldir, work, skip_bp):
+    """(path inside a split data folder, source) for the NVN library: the image as msl/b-<chain>.img
+    (the host reads it there, nvn_mtl.m), a subset image under work when the pulling libraries must
+    stay out of it, else the folder as msl/b-<chain>"""
+    view = shader_lib.view(lib)
+    if not str(view).endswith('.img'): return f'msl/{msldir}', Path(lib)
+    if skip_bp and any(p.name.endswith('_bp.metallib') for p in view.iterdir()):
+        dst = Path(work) / f'{msldir}.img'; dst.parent.mkdir(parents=True, exist_ok=True)
+        shader_lib.subset(lib, dst, ('_bp.metallib',))
+        return f'msl/{msldir}.img', dst
+    return f'msl/{msldir}.img', Path(view)
+
+
+def library_size(lib):
+    """Bytes of the NVN library: the image file, or the folder's files"""
+    view = shader_lib.view(lib)
+    return Path(view).stat().st_size if str(view).endswith('.img') else sum(n for _, _, n in list_files(lib))
+
+
 def list_files(src):
     """[(path, path relative to src with '/', size)] of a folder, by os.scandir (on Windows the sizes come with the listing, no stat per file: TotK's RomFS is 300,000 files).
     Listed once per build"""
     src = Path(src)
     if src in _LISTED: return _LISTED[src]
+    if src.is_file():   # a one-file library (b-<chain>.img) in a split build: itself, at the part's path
+        _LISTED[src] = [(str(src), '', src.stat().st_size)]; return _LISTED[src]
     out, stack = [], [(str(src), '')]
     while stack:
         d, rel = stack.pop()
@@ -274,7 +310,7 @@ def split_data(data, parts, stamp, name, skip_suffix=()):
     (another drive). A folder that a build with the same stamp and the same files filled is kept as it is; otherwise it is made again in <folder>.partial and swapped in,
     so it never mixes files from two builds. Returns (files, bytes)"""
     import concurrent.futures as cf
-    todo = [(f, f'{rel}/{r}', n) for rel, src in parts.items() for f, r, n in list_files(src) if not r.endswith(tuple(skip_suffix))]
+    todo = [(f, f'{rel}/{r}' if r else rel, n) for rel, src in parts.items() for f, r, n in list_files(src) if not r.endswith(tuple(skip_suffix))]
     count, size = len(todo), sum(n for _, _, n in todo)
     sig = stamp + f'files\t{count}\nbytes\t{size}\n'
     if (data / 'nxw_data.tsv').is_file() and (data / 'nxw_data.tsv').read_text(encoding='utf-8') == sig:
@@ -401,7 +437,7 @@ def main():
         romfs = mods.overlay_romfs(romfs, env['NXW_MODS_ROMFS'].split(os.pathsep), w / 'build/romfs_mods', log=t)
     hdr = (DM / 'gfx/nvn/dmsh_chain.h').read_text(encoding='utf-8')
     v = (re.search(r'^#define DMSH_CHAIN "(.*)"', hdr, re.M) or die('no DMSH_CHAIN in dmsh_chain.h')).group(1)
-    gfx = env.get('GFXAPI') or ('nvn' if list((msl_ios / f'b-{v}').glob('*_b.metallib')) else 'vulkan' if (msl_ios / 'vk/vk_shaders.metallib').exists()
+    gfx = env.get('GFXAPI') or ('nvn' if library_has(msl_ios / f'b-{v}') else 'vulkan' if (msl_ios / 'vk/vk_shaders.metallib').exists()
                                 else 'gl' if (msl_ios / 'gl/gl_shaders.metallib').exists() else 'nvn')
     capture = env.get('NXW_CAPTURE_IPA') == '1'   # a capture IPA: no shader libraries (the game runs only to compile its run-time shaders, which its env.txt has the host save)
     if capture:
@@ -415,10 +451,9 @@ def main():
         msldir = 'gl'
     else:
         msldir = f'b-{v}'
-        if not list((msl_ios / msldir).glob('*_b.metallib')): die(f'no iOS shader libraries {msl_ios}/{msldir}')
+        if not library_has(msl_ios / msldir): die(f'no iOS shader libraries {msl_ios}/{msldir}')
         inputs = py(DM / 'gfx/tools/dmsh_chain.py', '--inputs', env=dict(env, DM_GAME=game))
-        stamp = (msl_ios / msldir / 'inputs.tsv')
-        lines = stamp.read_text(encoding='utf-8').splitlines() if stamp.exists() else []
+        lines = library_stamp(msl_ios / msldir)
         if f'game\t{game}' not in lines or f'inputs\t{inputs}' not in lines: die(f'the iOS shader libraries {msl_ios}/{msldir} are not a full build from this profile\'s current tables (inputs {inputs})')
         c1 = gd / 'c1_full.tsv'
         if not (c1.exists() and c1.read_text(encoding='utf-8').splitlines()[:1] and c1.read_text(encoding='utf-8').splitlines()[0].startswith(f'# chain b-{v} inputs {inputs} ')):
@@ -516,7 +551,7 @@ def main():
         if env.get('DM_METAL_CAPTURE') == '1': pl['MetalCaptureEnabled'] = True; t('Metal frame capture: enabled (DM_METAL_CAPTURE=1)')   # the host's DM_GPU_CAPTURE switch
         sp = env.get('NXW_SPLIT_DATA', '')
         if sp and sp != '0':   # a split build: the import screen names the data folder and its size
-            dsize = sum(n for d in (romfs, msl_ios / msldir, aoc if aoc and aoc.is_dir() else None) if d for _, _, n in list_files(d))   # listed once, reused by split_data
+            dsize = sum(n for d in (romfs, aoc if aoc and aoc.is_dir() else None) if d for _, _, n in list_files(d)) + (library_size(msl_ios / msldir) if gfx == 'nvn' and not capture else sum(n for _, _, n in list_files(msl_ios / msldir)))
             pl.update(data_help_plist(sp, env.get('DM_COPY_ROMFS', 'YES'), romfs, image, out_ipa.stem, dsize))
         elif env.get('DM_COPY_ROMFS') == 'NO':   # a separate build: the import screen asks for the RomFS image beside the IPA
             dsize = Path(romfs).stat().st_size if image else sum(n for _, _, n in list_files(romfs))
@@ -537,7 +572,8 @@ def main():
         # Split build: the IPA holds only the app (small, quick to sign and install); the game files and shader libraries go to a data folder the player copies
         # into the app's Documents (dm/ios/Sources/main.m looks for <Documents>/romfs and <Documents>/<folder>/romfs, and takes msl/ and aoc/ beside it)
         data = Path(split) if split not in ('1', 'YES') else out_ipa.with_name(out_ipa.stem + '-data')
-        split_data(data, {'romfs': romfs, f'msl/{msldir}': msl_ios / msldir, **({'aoc': aoc} if has_aoc else {})},
+        part, src = library_part(msl_ios / msldir, msldir, base / 'msl_subset', skip_bp) if gfx == 'nvn' and not capture else (f'msl/{msldir}', msl_ios / msldir)
+        split_data(data, {'romfs': romfs, part: src, **({'aoc': aoc} if has_aoc else {})},
                    f'game\t{game}\nbundle_id\t{bundle_id}\nversion\t{version}\nchain\t{v}\ngfx\t{gfx}\n', name, skip_suffix=('_bp.metallib',) if skip_bp else ())
     else:
         maps.append(f'Payload/DmIOS.app/msl/{msldir}={msl_ios / msldir}')   # shaders stay in the IPA also when the game files are separate
