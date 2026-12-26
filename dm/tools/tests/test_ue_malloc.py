@@ -159,5 +159,32 @@ class FindTest(unittest.TestCase):
         self.assertEqual(tls2, ((cb_free + 8, 10),))
 
 
+class GuiltyGearWiring(unittest.TestCase):
+    # Guilty Gear Strive (UE 4.24-era layout, getter slot 17) opts in to requiring the cut: the chain holding is
+    # what keeps its allocator out of the capped engine region (run #24's recursion), so a broken chain must fail
+    # the rewrite, and a rewrite without the fixups must be a red line in the host, not a silent fall back.
+    REPO = Path(__file__).resolve().parents[3]
+
+    def test_profile_opts_in_and_only_guilty_gear(self):
+        gg = (self.REPO / 'dm/games/0100AB401F136000/game.tsv').read_text()
+        self.assertIn('ue_malloc_cut\t1', gg)
+        self.assertIn('region_cap\t1', gg)
+        opted = [p.parent.name for p in (self.REPO / 'dm/games').glob('*/game.tsv')
+                 if 'ue_malloc_cut\t1' in p.read_text()]
+        self.assertEqual(opted, ['0100AB401F136000'])
+
+    def test_rewriter_and_host_wiring(self):
+        patch = (self.REPO / 'dm/tools/patch_nso.py').read_text()
+        self.assertIn('ue_malloc.find', patch)
+        self.assertIn('UE_MALLOC_VT', patch)
+        self.assertIn('ue_malloc_cut is on for this profile but', patch)   # CI fails loudly
+        host = (self.REPO / 'dm/host/hle_uemalloc.c').read_text()
+        self.assertIn('DM_GAME_UE_MALLOC_CUT', host)
+        self.assertIn('ue_malloc_cut is on but main was rewritten without', host)
+        self.assertIn('DM_GAME_UE_MALLOC_CUT', (self.REPO / 'dm/games/game.py').read_text())
+        self.assertIn('DM_GAME_REGION_CAP', (self.REPO / 'dm/games/game.py').read_text())
+        self.assertIn('ue_malloc_vt', (self.REPO / 'dm/host/loader.c').read_text())
+
+
 if __name__ == '__main__':
     unittest.main()

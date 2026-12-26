@@ -31,9 +31,11 @@ def mismatch(key, actual): return f'{key}: lock {LOCKED[key]} / actual {actual}'
 
 
 class CheckTools(unittest.TestCase):
-    def check(self, bad, allow=False):
-        env = {k: v for k, v in os.environ.items() if k != own_compilers.ALLOW}
+    def check(self, bad, allow=False, allow_spirv=False, pinned=False):
+        env = {k: v for k, v in os.environ.items() if k not in (own_compilers.ALLOW, own_compilers.ALLOW_SPIRV, 'DM_SPIRV_CROSS_COMMIT')}
         if allow: env[own_compilers.ALLOW] = '1'
+        if allow_spirv: env[own_compilers.ALLOW_SPIRV] = '1'
+        if pinned: env['DM_SPIRV_CROSS_COMMIT'] = own_compilers.SPIRV_COMMIT
         out = io.StringIO()
         with mock.patch.object(own_compilers, 'strict', lambda: list(bad)), mock.patch.dict(os.environ, env, clear=True), redirect_stdout(out):
             return own_compilers.check_tools(), out.getvalue()
@@ -67,7 +69,26 @@ class CheckTools(unittest.TestCase):
         failure = mismatch('spirv-cross', '0123456789abcdef')
         for allow in (False, True):
             bad, out = self.check([failure], allow=allow)
-            self.assertEqual(bad, [failure]); self.assertEqual(out, '')
+            self.assertEqual(len(bad), 1); self.assertTrue(bad[0].startswith(failure), bad)
+            self.assertIn(own_compilers.SPIRV_COMMIT, bad[0])   # the pinned source commit is the way through
+            self.assertEqual(out, '')
+
+    def test_pinned_spirv_source_passes_when_allowed(self):   # a Windows/Linux build of the pinned commit cannot match the shipped Mac binary's hash
+        failure = mismatch('spirv-cross', '0123456789abcdef')
+        bad, out = self.check([failure], allow_spirv=True, pinned=True)
+        self.assertEqual(bad, []); self.assertIn(own_compilers.SPIRV_COMMIT, out)
+        with mock.patch.object(own_compilers.subprocess, 'run',
+                               return_value=subprocess.CompletedProcess([], 0, stdout=f'SPIRV-Cross {own_compilers.SPIRV_COMMIT}\n', stderr='')):
+            bad, _ = self.check([failure], allow_spirv=True)
+        self.assertEqual(bad, [])   # the binary's own --revision proves the commit too
+        with mock.patch.object(own_compilers.subprocess, 'run',
+                               return_value=subprocess.CompletedProcess([], 0, stdout='SPIRV-Cross deadbeef\n', stderr='')):
+            bad, _ = self.check([failure], allow_spirv=True)
+        self.assertEqual(len(bad), 1)   # another source is not let through
+        bad, _ = self.check([failure], pinned=True)
+        self.assertEqual(len(bad), 1)   # the pin alone, without the flag, is not enough
+        bad, _ = self.check([mismatch('spirv-cross', 'missing')], allow_spirv=True, pinned=True)
+        self.assertEqual(bad, [mismatch('spirv-cross', 'missing')])   # a missing spirv-cross is never let through
 
     def test_missing_or_translator_still_fail(self):   # returned to dmsh_build.py, which stops with its own message
         xlate = mismatch('dmsh_xlate', '0' * 16)
@@ -150,6 +171,8 @@ class NspScript(unittest.TestCase):
     def test_flag(self):
         self.assertTrue(nsp.parse_args(['x', '--allow-other-metal']).allow_other_metal)
         self.assertFalse(nsp.parse_args(['x']).allow_other_metal)
+        self.assertTrue(nsp.parse_args(['x', '--allow-other-spirv-cross']).allow_other_spirv_cross)
+        self.assertFalse(nsp.parse_args(['x']).allow_other_spirv_cross)
 
     def test_override_reaches_the_shader_step(self):
         ran = []
@@ -157,10 +180,20 @@ class NspScript(unittest.TestCase):
             ran.append(dict(env or {})); raise nsp.BuildError('stop here')
         g = types.SimpleNamespace(table=lambda n: self.tmp / n, dir=self.tmp)
         for allow in (False, True):
-            with mock.patch.object(nsp, 'ALLOW_OTHER_METAL', allow), mock.patch.object(nsp, 'run', fake_run), mock.patch.object(nsp, 'PROG', mock.Mock()), \
+            with mock.patch.object(nsp, 'ALLOW_OTHER_METAL', allow), mock.patch.object(nsp, 'ALLOW_OTHER_SPIRV_CROSS', allow), mock.patch.object(nsp, 'run', fake_run), mock.patch.object(nsp, 'PROG', mock.Mock()), \
                     mock.patch.object(nsp, 'chain_of', lambda repo: '0123456789ab'), self.assertRaises(nsp.BuildError):
                 nsp.build_shaders(sys.executable, REPO, self.tmp / 'shader', REPO / 'dm/gfx/tools/dmsh_xlate_bin/dmsh_xlate', {'WORK': str(self.tmp)}, self.tmp, g, pkg_key=None, mac=True)
             self.assertEqual(ran[-1].get('DM_ALLOW_OTHER_METAL'), '1' if allow else None)
+            self.assertEqual(ran[-1].get('DM_ALLOW_OTHER_SPIRV_CROSS'), '1' if allow else None)
+
+
+class WantFile(unittest.TestCase):
+    def test_expand(self):   # a shard's want list goes in a file: 15k keys on argv exceed Windows' command-line limit
+        with tempfile.TemporaryDirectory() as tmp:
+            want = Path(tmp) / 'want.txt'
+            want.write_text('aaa\n# a comment\n\nbbb\n')
+            self.assertEqual(own_compilers.expand_want(['pkg', 'cache', '--want-file', str(want)]), ['pkg', 'cache', 'aaa', 'bbb'])
+        self.assertEqual(own_compilers.expand_want(['pkg', 'cache', 'aaa']), ['pkg', 'cache', 'aaa'])
 
 
 if __name__ == '__main__':

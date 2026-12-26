@@ -169,4 +169,26 @@ class Collect(unittest.TestCase):
             self.assertIn(f'nro0\t{digest.hex()}\t{len(wanted)}\tAllDll.nrr\tzstd .nro/plain.nro.zst', (out / 'nro.tsv').read_text())
 
 
+    def test_loose_nro_from_romfs_image(self):
+        # The extracted-build shape: the RomFS is one DMROMFS1 image, not a folder; a loose registered NRO
+        # (Guilty Gear Strive's EOS SDK in nro/) is found in it either way and listed in nro.tsv.
+        sys.path.insert(0, str(Path(TOOL).resolve().parent))
+        import romfs_image
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); src = root / 'RomFS'
+            (src / 'nro').mkdir(parents=True); (src / '.nrr').mkdir()
+            body = nro(7)
+            (src / 'nro/test.nro').write_bytes(body)
+            (src / '.nrr/game.nrr').write_bytes(nrr([hashlib.sha256(body).digest()], 0))
+            img = root / 'RomFS.img'; romfs_image.pack(src, img)
+            for label, romfs in (('folder', src), ('image', img)):
+                with self.subTest(label):
+                    out = root / f'out_{label}'
+                    p = subprocess.run([sys.executable, TOOL, str(romfs), str(out)], capture_output=True, text=True)
+                    self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+                    self.assertIn(f"nro0\t{hashlib.sha256(body).hexdigest()}\t{len(body)}\tgame.nrr\tloose nro/test.nro",
+                                  (out / 'nro.tsv').read_text())
+                    self.assertEqual((out / 'nro0.nro').read_bytes(), body)
+
+
 if __name__ == '__main__': unittest.main()
