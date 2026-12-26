@@ -51,18 +51,18 @@ class WineSpeed(unittest.TestCase):
 
 
 class Mcpu(unittest.TestCase):
-    def test_falls_back_when_clang_rejects_apple_a18(self):
+    def test_falls_back_when_clang_rejects_apple_m1(self):
         seen = []
         def fake_run(args, **kw):
             cpu = next(a.split('=', 1)[1] for a in args if a.startswith('-mcpu='))
             seen.append(cpu)
-            return subprocess.CompletedProcess(args, 0 if cpu == 'apple-a16' else 1)
-        self.assertEqual(build_app.pick_mcpu('clang', 'arm64-apple-ios26.0', run=fake_run), 'apple-a16')
-        self.assertEqual(seen, ['apple-a18', 'apple-a17', 'apple-a16'])
+            return subprocess.CompletedProcess(args, 0 if cpu == 'apple-a14' else 1)
+        self.assertEqual(build_app.pick_mcpu('clang', 'arm64-apple-ios26.0', run=fake_run), 'apple-a14')
+        self.assertEqual(seen, ['apple-m1', 'apple-a14'])
 
-    def test_newest_accepted_wins(self):
+    def test_floor_wins_never_newer(self):   # apple-a15+ promise I8MM/BF16 dav1d uses unconditionally: SIGILL on A14/M1
         ok = lambda args, **kw: subprocess.CompletedProcess(args, 0)
-        self.assertEqual(build_app.pick_mcpu('clang', 'arm64-apple-ios26.0', run=ok), 'apple-a18')
+        self.assertEqual(build_app.pick_mcpu('clang', 'arm64-apple-ios26.0', run=ok), 'apple-m1')
 
 
 class TbdTargets(unittest.TestCase):
