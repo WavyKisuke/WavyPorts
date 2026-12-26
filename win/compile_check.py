@@ -17,4 +17,5 @@ files, incs = ba.host_sources(work / 'profile')
 ba.py(ba.DM / 'gfx/tools/host_msl.py', '--sdk', 'iphoneos', '--min', '26.0', work / 'host_msl/host_msl_gen.h', *sorted((ba.DM / 'gfx/msl').glob('*.metal')))
 files += [p.resolve() for p in sorted(list((ba.IOS / 'Sources').glob('*.m')) + list((ba.IOS / 'Sources').glob('*.mm')))] + [(WIN / 'ios/Launcher.m').resolve(), (WIN / 'ios/DataHelp.m').resolve(), (WIN / 'ios/GameMenuStub.m').resolve(), (WIN / 'ios/nxw_unzip.c').resolve()]
 objs = ba.compile_all(clang, sdk, files, incs, work / 'obj', [])
-print(f'compile_check: {len(objs)} files compiled for {game} ({sdk.name} {" ".join(tc.sdk_settings(sdk))})')
+ba.link(clang, sdk, objs, ba.frameworks(sdk, files), [], work / 'DmIOS-check')   # link too: undefined symbols (a Swift @_cdecl with no stub) hide behind compile-only
+print(f'compile_check: {len(objs)} files compiled and linked for {game} ({sdk.name} {" ".join(tc.sdk_settings(sdk))})')

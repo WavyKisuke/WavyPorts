@@ -115,10 +115,10 @@ def frameworks(sdk, files):
 
 
 # ---- compile + link ----
-MCPU_CANDIDATES = ['apple-a18', 'apple-a17', 'apple-a16', 'apple-a15', 'apple-a14', 'apple-a13', 'apple-a12']
+MCPU_CANDIDATES = ['apple-m1', 'apple-a14', 'apple-a13', 'apple-a12']   # the floor upstream pins (dm/ios/project.yml): newer CPUs promise I8MM/BF16/SME that dav1d then uses unconditionally, SIGILL on A14/M1
 def pick_mcpu(clang, target, run=subprocess.run):
-    """The newest Apple CPU this clang accepts (dm/ios/project.yml asks Xcode for apple-a18; older upstream LLVM does not know it, so the Windows/Linux clang in the workflows rejects it and every file fails). The host assembly needs LSE atomics,
-    which every Apple chip since A12 has, so any candidate is correct; newer only tunes scheduling. NXW_MCPU overrides."""
+    """The first candidate this clang accepts, from the supported floor up (apple-m1, as upstream pins; never newer: see MCPU_CANDIDATES). The host assembly needs LSE atomics,
+    which every Apple chip since A12 has. NXW_MCPU overrides."""
     want = os.environ.get('NXW_MCPU')
     for cpu in ([want] if want else MCPU_CANDIDATES):
         r = run([str(clang), '-target', target, f'-mcpu={cpu}', '-x', 'c', '-', '-fsyntax-only'], input='int nxw_mcpu_probe;', capture_output=True, text=True)
@@ -185,8 +185,18 @@ def link(clang, sdk, objs, fws, embed_flags, out):
     except OSError as e: die(f'cannot rewrite the SDK .tbd stubs for ld64.lld ({e}): re-extract the SDK with win/sdk/extract_xip.py into a writable folder')
     if fixed: t(f'rewrote arm64e.x1 targets in {fixed} SDK .tbd stubs for ld64.lld')
     rt = compat_rt_needed(clang)
-    if rt: args.append(str(rt))
+    if rt:
+        if not rt.exists():
+            rt.parent.mkdir(parents=True, exist_ok=True)
+            r = subprocess.run([str(clang), '-target', target, '-isysroot', str(sdk), '-Os', '-c', str(WIN / 'ios/compat_rt.c'), '-o', str(rt)], capture_output=True, text=True)
+            if r.returncode: print(r.stderr, file=sys.stderr); die('compat_rt.c')
+        args.append(str(rt))
     t(f'link: {len(objs)} objects, {len(fws)} frameworks (ld64.lld)')
+    if os.name == 'nt':   # 364 object paths overflow Windows' 32,767-char command line (WinError 206): pass them in a response file
+        rsp = Path(out).with_name('link.rsp')
+        rsp.parent.mkdir(parents=True, exist_ok=True)
+        rsp.write_text('\n'.join('"' + str(o).replace('\\', '/') + '"' for o in objs) + '\n', encoding='utf-8')
+        args = [a for a in args if a not in map(str, objs)] + [f'@{rsp}']
     r = subprocess.run(args, capture_output=True, text=True)
     if r.returncode: print(r.stderr[-6000:], file=sys.stderr); die('link failed')
 
@@ -212,6 +222,9 @@ def info_plist(bundle_id, name, version, category, show_fps, lang, sdk_ver, sdk_
         'UISupportedInterfaceOrientations~ipad': ['UIInterfaceOrientationLandscapeRight', 'UIInterfaceOrientationLandscapeLeft'],
         'UIRequiresFullScreen': True, 'UIStatusBarHidden': True, 'UIViewControllerBasedStatusBarAppearance': False, 'LSApplicationCategoryType': category,
         'DMShowFPS': show_fps, 'DMLanguage': lang, 'LSSupportsGameMode': True, 'GCSupportsControllerUserInteraction': True,
+        'NSPhotoLibraryAddUsageDescription': 'Saves the screenshots you take in the game to your photo library.',
+        'NSBluetoothAlwaysUsageDescription': 'Plays Nintendo Switch 2 controllers over Bluetooth while you hold Sync on one.',
+        'NSLocalNetworkUsageDescription': 'Finds other players on this Wi-Fi for local play.', 'NSBonjourServices': ['_http._tcp'],
         'GCSupportedGameControllers': [{'ProfileName': 'ExtendedGamepad'}], 'CADisableMinimumFrameDurationOnPhone': True,
         'UIApplicationSceneManifest': {'UIApplicationSupportsMultipleScenes': False, 'UISceneConfigurations': {'UIWindowSceneSessionRoleApplication': [
             {'UISceneConfigurationName': 'Default', 'UISceneDelegateClassName': 'SceneDelegate'}]}},
@@ -433,9 +446,16 @@ def main():
     for pat in ('*.fixups.tsv', '*.gates.tsv', '*.cuts.tsv', '*.obs.tsv'):
         for f in patched.glob(pat): shutil.copy2(f, dmres)
     if (patched / 'nro.tsv').exists(): shutil.copy2(patched / 'nro.tsv', dmres)
-    for f in ('shader_map.tsv', 'pso_manifest.tsv') + (() if gfx in ('vulkan', 'gl') else ('c1_full.tsv',)):
-        if capture and not (gd / f).exists(): continue   # a capture IPA has no shader build: the tables it would stamp may not exist yet
+    for f in ('shader_map.tsv', 'pso_manifest.tsv', 'pso_manifest.tsv.gz') + (() if gfx in ('vulkan', 'gl') else ('c1_full.tsv',)):
+        if not (gd / f).exists():
+            if f in ('pso_manifest.tsv', 'pso_manifest.tsv.gz') and ((gd / 'pso_manifest.tsv').exists() or (gd / 'pso_manifest.tsv.gz').exists()): continue
+            if capture: continue   # a capture IPA has no shader build: the tables it would stamp may not exist yet
+            die(f'{gd / f} is missing: the shader build did not write the profile tables')
         shutil.copy2(gd / f, dmres)
+    for f in ('control.nacp', 'bc3_keep_rgba8.tsv'):
+        for src in (gd / f, DM / f, patched.parent / f):
+            if src.exists(): shutil.copy2(src, dmres); break
+    for f in patched.glob('*.exefs.tsv'): shutil.copy2(f, dmres)
     if gfx == 'nvn':
         if (gd / 'cb_extent.tsv').exists(): shutil.copy2(gd / 'cb_extent.tsv', dmres)
         else: t(f'no {gd}/cb_extent.tsv: the host copies whole uniform bindings')

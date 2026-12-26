@@ -19,11 +19,15 @@ def checks():
 
     if tc.WINDOWS: add('Windows', True, sys.platform)
     else: add('Linux with Wine (runs the Windows Metal compiler)', tc.wine(), tc.wine() or 'wine not found', 'install wine (apt install wine64), or set "wine" in win/toolchain.json')
-    add('Python 3.10+', sys.version_info >= (3, 10), sys.version.split()[0], 'https://www.python.org/downloads/')
-    for m, pip in (('lz4.block', 'lz4'), ('capstone', 'capstone>=5,<6'), ('fontTools', 'fonttools'), ('PIL', 'pillow'), ('unicorn', 'unicorn'), ('zbic', 'zbic')):
-        try: importlib.import_module(m); ok = True
-        except ImportError: ok = False
-        add(f'python module {m}', ok, '', f'python -m pip install {pip}', required=m != 'PIL')
+    add('Python 3.12+', sys.version_info >= (3, 12), sys.version.split()[0], 'https://www.python.org/downloads/')   # the pipeline needs 3.12+ (bounded archive mappings)
+    for m, pip in (('lz4.block', 'lz4'), ('capstone', 'capstone>=5,<6'), ('fontTools', 'fonttools'), ('PIL', 'pillow'), ('unicorn', 'unicorn'), ('zbic', 'zbic'), ('nsz', 'nsz')):
+        try: mod = importlib.import_module(m); ok = True
+        except ImportError: mod, ok = None, False
+        detail = ''
+        if m == 'capstone' and ok:   # patch_nso.py exits on capstone != 5, after staging: say so here instead
+            detail = getattr(mod, '__version__', '')
+            ok = detail.split('.')[0] == '5'
+        add(f'python module {m}', ok, detail, f'python -m pip install {pip}', required=m not in ('PIL', 'nsz'))  # nsz only converts NSZ/XCZ package-layout inputs
     zs = any(_spec_ok(m) for m in ('compression.zstd', 'backports.zstd'))
     add('python zstd (compression.zstd / backports.zstd)', zs, '', 'python -m pip install backports.zstd (Python before 3.14)')
 
@@ -60,6 +64,8 @@ def checks():
         add(tool, p, detail, how, required=req)
     f = tc.std_font()
     add('standard font (STD_FONT)', f, str(f or ''), 'any TTF with broad Unicode coverage; set STD_FONT or "std_font"')
+    f = tc.letter_font()
+    add('button-icon font (LETTER_FONT)', f, str(f or ''), 'a bold TTF (Arial Bold or Liberation Sans Bold); set LETTER_FONT or "letter_font"')
     return out
 
 

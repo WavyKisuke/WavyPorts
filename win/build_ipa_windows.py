@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # NSP → IPA on Windows: runs the upstream pipeline (scripts/build_ipa_from_nsp.py) unchanged, with its macOS-only steps replaced:
 #   check_prereqs        → the Windows toolchain (win/doctor.py)
-#   build_nx_extract     → the same dotnet build, which on Windows writes nx_extract.exe
+#   find_nx_extract      → the same dotnet build (the committed nx_extract is a Mach-O); its embedded source digest is checked as upstream checks it
 #   can_clone            → False (no APFS clones; nx_extract writes plain copies)
 #   toolchain()          → the Windows Metal compiler's and spirv-cross's versions (shader cache keys)
 #   build_ipa.sh         → win/build_app.py (through win/pyshim/sitecustomize.py, which also maps xcrun / dmsh_xlate / which)
@@ -49,6 +49,7 @@ def main():
     os.environ['PYTHONPATH'] = os.pathsep.join([str(SHIM)] + [p for p in os.environ.get('PYTHONPATH', '').split(os.pathsep) if p])
     os.environ.setdefault('PYTHONUTF8', '1')   # the pipeline reads and writes UTF-8 text without naming the encoding
     os.environ.setdefault('J', str(shader_workers()))   # dmsh_build.py's workers (upstream 8)
+    if os.name == 'nt': os.environ.setdefault('DMSH_PROCS', '0')   # dmsh_build.py's fin workers are forks; Windows has none, so they run as threads
     # Windows builds get their own bundle IDs (org.nxnativewindows.<title ID>), so they install beside a Mac-built IPA of the same game; --bundle-id still names any ID
     if not any(a == '--bundle-id' or a.startswith('--bundle-id=') for a in sys.argv):
         sys.path.insert(0, str(WIN)); import toolchain as _tc
@@ -77,15 +78,26 @@ def main():
         if not xlate.parent.is_dir(): raise BuildError(f'the shader translator is missing from the repository: {xlate}')
     up.check_prereqs = check_prereqs
 
-    def build_nx_extract(repo, work, logs, env):
-        import tempfile, shutil
-        nx = work / 'tools/nx_extract/nx_extract'
-        with tempfile.TemporaryDirectory(prefix='nx_extract_') as t:
-            up.run(['dotnet', 'build', repo / 'dm/tools/nx_extract', '-c', 'Release', '-o', t, '-v', 'quiet', '-nologo'], logs / 'nx_extract_build.log', env=env)
-            if not (Path(t) / 'nx_extract.exe').exists(): raise BuildError(f'nx_extract built without an executable (see {logs / "nx_extract_build.log"})')
-            up.rmtree(nx.parent); shutil.copytree(t, nx.parent)
-        return nx   # Windows starts nx_extract.exe for this path
-    if tc.WINDOWS: up.build_nx_extract = build_nx_extract   # on Linux dotnet writes nx_extract, as upstream expects
+    _nx_cache = []
+    def find_nx_extract(repo, env):
+        # Upstream runs the committed Mach-O nx_extract_bin/nx_extract; here the same source is built with dotnet
+        # (framework-dependent: PublishAot off, so no native toolchain is needed) once per process, and the
+        # embedded source digest is verified exactly as upstream verifies the committed executable's.
+        if _nx_cache: return _nx_cache[0]
+        import tempfile
+        out = Path(tempfile.gettempdir()) / f'nxw-nx_extract-{up.nx_extract_source_sha(repo)}'
+        exe = out / ('nx_extract.exe' if tc.WINDOWS else 'nx_extract')
+        if not exe.exists():
+            out.mkdir(parents=True, exist_ok=True)
+            log = out / 'nx_extract_build.log'
+            up.run(['dotnet', 'build', repo / 'dm/tools/nx_extract', '-c', 'Release', '-p:PublishAot=false', '-o', out, '-v', 'quiet', '-nologo'], log, env=env)
+            if not exe.exists(): raise BuildError(f'nx_extract built without an executable (see {log})')
+        r = subprocess.run([str(exe), '--source-sha'], capture_output=True, text=True, env=env, timeout=60, errors='replace')
+        got, want = r.stdout.strip(), up.nx_extract_source_sha(repo)
+        if r.returncode or got != want: raise BuildError(f'nx_extract source digest {got or "(none)"} does not match the in-repo source {want}: delete {out} and build again')
+        _nx_cache.append(exe)
+        return exe
+    up.find_nx_extract = find_nx_extract
 
     # address-region cuts for an sdk build sdk_patches.py does not register (win/sdk_auto_cuts.py), for a game with virtual address memory: written beside the rewrite, read by the
     # shim when patch_nso.py imports sdk_patches, and part of the rewrite's cache key (patch_files)
@@ -202,7 +214,7 @@ def main():
         return type(g)(g.dir)
     up.heap_check = heap_estimate
 
-    def region_skip(repo, d, patched, work, env, logs, g):
+    def region_skip(repo, d, patched, work, env, logs, g, mac_only=False, *, aoc=None):
         """The address region check without the Mac host. Upstream boots the game to report where its address regions reach against the profile's alias region: a report,
         it changes no key. Skipped here, and the profile stamped as upstream's check stamps it, so later builds do not ask again"""
         up.PROG.stage('address regions (no Mac host)')
@@ -267,6 +279,25 @@ def main():
         device_capture('glslc', d, patched, work, env, g, want, up.glslc_done)
     up.capture_glslc = capture_glslc
 
+    # NRO/JIT captures boot the game in the Mac host, which build_mac_host above replaces with the Oodle
+    # decoder marker: without these, a missing capture fails inside oodle_emu with a misleading message.
+    # Captures already supplied (optional NROs, existing jit_capture folders) still build.
+    def capture_nro(py, repo, exe_dir, out, nro_dir, env, logs, g, provisional):
+        missing = nro_dir / 'missing.tsv'
+        if missing.is_file():
+            optional = set(g.words('nro_optional', ''))
+            want = [h for h in (l.split('\t')[0] for l in missing.read_text().splitlines() if l) if h not in optional]
+            if want: raise BuildError(f'{len(want)} registered NRO(s) are in no supplied file and are decoded at run time: capturing them boots the game in the Mac host, which Windows/Linux cannot do; supply a build whose files hold them, or mark them nro_optional in the profile')
+        return g
+    up.capture_nro = capture_nro
+    orig_capture_jit = up.capture_jit
+    def capture_jit(py, repo, d, patched, work, env, logs, g):
+        caps = d / 'jit_capture'
+        if not all(any((caps / n).glob('*.jit')) for n in ('boot1', 'boot2')):
+            raise BuildError('this game generates code at run time (nn::jit): capturing it boots the game in the Mac host, which Windows/Linux cannot do; supply jit_capture/boot1 and boot2 from a Mac build beside the game files')
+        return orig_capture_jit(py, repo, d, patched, work, env, logs, g)
+    up.capture_jit = capture_jit
+
     # The Mac host's decoder tool mode (Oodle / LZ5: shader_split.py, uepak.py, the Unreal step) runs in an emulated ARM64 machine: the "host" is a marker the shim starts as win/oodle_emu.py
     up.build_mac_host = lambda repo, out, env, logs, g: WIN / 'nxw_oodle_host'
     up.UE_DECODE_SECS = up.UE_DECODE_SECS * 20   # emulated, slower than the Mac's native run
@@ -290,7 +321,7 @@ def main():
     up.derive_profile = derive_profile
 
     import love_shaders
-    def capture_shaders(repo, d, patched, work, env, logs, g, api):
+    def capture_shaders(repo, d, patched, work, env, logs, g, api, msl=None, aoc=None):
         """GL capture of a LÖVE game without the Mac host: win/love_shaders.py assembles the GLSL offline from the Lua LÖVE embeds in main (the same text the game hands to glShaderSource)"""
         if api != 'gl': return device_capture(api, d, patched, work, env, g, up.capture_wanted(g, api), lambda c: up.capture_done(c, api))
         out, part = d / 'gl_capture', d / 'gl_capture.partial'
