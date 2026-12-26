@@ -4305,7 +4305,10 @@ def oodle_said():   # what the host wrote so far
     return _OODLE[1].read().decode(errors='replace')
 
 def oodle_red(comp, n) -> NoReturn:
-    red(f'the game\'s decoder in the Mac host failed on a {len(comp)} → {n} byte stream; ---- host output ----\n' + oodle_said()[-3000:])
+    # The first line names the stream: the NSP script surfaces this red line in the build log, where a multi-line host output was cut
+    # at its first line (Guilty Gear run #6: the decoder host had died at startup and the log showed an empty "host output")
+    host = ' | '.join(oodle_said()[-1500:].splitlines()) or '(no host output: the decoder host died before logging)'
+    red(f'the game\'s decoder in the Mac host failed on a {len(comp)} → {n} byte stream (head {comp[:8].hex()}); host output:\n{host}')
 
 def oodle(comp, n, *, legacy_lzna=False):
     s, _ = oodle_ask(comp, n, legacy_lzna=legacy_lzna)
@@ -4614,24 +4617,44 @@ def ue_legacy_jobs(files, parts=64, mains=()):
     of the containers beside such a pak, the pak holding only the global shader cache of the shaders: those chunks are scanned too, the newest copy of each chunk ID (uepak.mount_order).
     A v8 or v9 pak can supply a global shader cache and shared shader archives together. Only the inline files go to this scan, and either can lead to inline IoStore bundles with an empty index.
     A pak whose index is encrypted (Little Nightmares II: Helios-Switch.pak, version 8, every entry encrypted too) is opened with the AES key from mains, the ExeFS main of every version
-    (uepak.Keys), and its jobs carry the key: (UE_LEGACY, names, key). An encrypted container (DRAGON BALL Sparking! ZERO: every pakchunk*-Switch.utoc, the index of the pak beside each
+    (uepak.Keys: a contiguous window, the callback's split literals, an encoded copy, or the same in an ExeFS module beside main), and its jobs carry the key: (UE_LEGACY, names, key). An Unreal pak this reader does not read is named in a [RED] line and taken out of the loose files, never scanned whole. An encrypted container (DRAGON BALL Sparking! ZERO: every pakchunk*-Switch.utoc, the index of the pak beside each
     encrypted too) is read with the key that opens that pak, else the first key found, and its jobs carry it: (UE_IO, chunks, key).
     → ([(pak path, rel, (UE_LEGACY, names[, key])) or (TOC path, rel, (UE_IO, chunk indices[, key])), …] in about equal raw sizes, the pak and container paths taken)"""
     key_of = uepak.Keys(mains)
     def key(p):
         try: return key_of(p)
         except (OSError, ValueError, struct.error): return None
-    paks = []
+    paks, taken = [], set()
     for p, r in files:
         if not p.endswith('.pak'): continue
-        try: inline, archives = uepak.pak_shader_sources(p, key(p))
+        try:
+            with open(p, 'rb') as f: enc, _, _, _, ver = uepak.footer(f)
+        except uepak.UnsupportedPak as e:
+            # An Unreal pak this reader does not read is named and taken out of the loose files, never scanned whole as one loose file
+            # (Guilty Gear's version 9 pak was, at 0/10 files for minutes, before version 9 was read)
+            print(f'[RED] {r}: {e} (its shaders are left out; the pak is not scanned as a loose file)', flush=True); taken.add(p); continue
+        except (OSError, ValueError, struct.error): continue   # shorter than a footer, or no Unreal pak: a loose file like any other
+        k, kerr = None, None
+        try: k = key_of(p)
+        except (OSError, ValueError, struct.error) as e: kerr = e
+        if enc and k is None and kerr is not None and mains and ver in uepak.LEGACY:
+            # An encrypted legacy index cannot be named without the key (uepak.Keys searches main, its split literals, encoded copies and the
+            # ExeFS modules beside it): say so with the pak's shape, instead of silently routing it to archive extraction
+            print(f'[RED] {r}: {uepak.pak_diagnostic(p)}; {kerr} (its shaders are left out; the pak is not scanned as a loose file)', flush=True); taken.add(p); continue
+        try: inline, archives = uepak.pak_shader_sources(p, k)
+        except uepak.UnsupportedPak as e:
+            print(f'[RED] {r}: {e} (its shaders are left out; the pak is not scanned as a loose file)', flush=True); taken.add(p); continue
         except (OSError, ValueError, struct.error): continue
         if inline: paks.append((p, r, archives))
-    if not paks: return [], set()
+    if not paks: return [], taken
     view, keys = {}, {}
     for p, r, archives in sorted(paks, key=lambda x: (x[1].endswith('_P.pak'), x[1])):   # patch paks last, so they replace; one view per pak folder (one per version given)
         try:   # all of a pak's names or none: a patch pak read halfway would still replace the base pak's files
+            print(f'{r}: {uepak.pak_diagnostic(p)}; opening', flush=True)   # before the key search, so a failure log still names the pak's shape
             keys[p] = key_of(p); pk = uepak.Pak(p, keys[p])
+            if pk.version in uepak.LEGACY:
+                methods = collections.Counter((pk.entry(name).get('method') or 'stored') for name in pk.files)
+                print(f'{r}: {len(pk.files)} files; entry compression {dict(methods)}', flush=True)
             # Unreal config files hold no GPU code. Some paks encrypt those entries even when the index and shaders are in the clear.
             entries = [(name, pk.entry(name)) for name in pk.files
                        if not name.lower().endswith('.ini') and not (archives and name.endswith('.ushaderbytecode'))]
@@ -4641,7 +4664,7 @@ def ue_legacy_jobs(files, parts=64, mains=()):
                 if entry.get('deleted'): view.pop(identity, None)
                 else: view[identity] = (p, r, name, entry['raw'])   # shared archives routed through uepak.job
         except (OSError, ValueError) as e: print(f'[RED] /{r}: the pak cannot be read ({e}); its shaders are left out', flush=True)
-    chunks, taken, folders = {}, {p for p, _, _ in paks}, {os.path.dirname(p) for p, _, _ in paks}
+    chunks, folders = {}, {os.path.dirname(p) for p, _, _ in paks}; taken |= {p for p, _, _ in paks}
     for p, r in sorted(((p, r) for p, r in files if p.endswith('.utoc') and os.path.dirname(p) in folders), key=lambda x: uepak.mount_order(x[0])):
         try: t = uepak.Toc(p)
         except (OSError, ValueError, struct.error) as e: print(f'[RED] /{r}: the container cannot be read ({e}); its shaders are left out', flush=True); continue
@@ -6674,7 +6697,14 @@ def scan_file_in(args):
             try:
                 with open(path, 'rb') as f: uepak.footer(f)
                 return rel, {}, set(), {}   # Unreal pak (inline ones are taken by ue_legacy_jobs; archive paks are decoded into ue_shaders)
-            except (OSError, ValueError, struct.error): pass
+            except uepak.UnsupportedPak:
+                return rel, {}, set(), {}   # ue_legacy_jobs names it in a [RED] line; never scan it whole as a loose file
+            except (OSError, ValueError, struct.error):
+                try: size = os.path.getsize(path)
+                except OSError: size = 0
+                if size > 512 << 20:   # a pak no reader took: reading it whole into one worker is the Guilty Gear version 9 stall, not a scan
+                    print(f'[RED] {rel}: a {size >> 20} MB .pak no reader took; left out instead of scanned whole', flush=True)
+                    return rel, {}, set(), {}
     found = []; trees = {}
     if len(args) > 2 and args[2][0] == EA_ARCHIVE:
         from easf import reader
@@ -7327,7 +7357,7 @@ def main():
         with reuse_descriptors(roots):
             big, files = plan_jobs(files, heads, romfs_v, main_v)
         n = len(big) + len(files)
-        results += pooled(ex, big, n) + pooled(ex, files, n, len(big), chunk=16)
+        results += pooled(ex, big, n) + pooled(ex, files, n, len(big), chunk=1 if len(files) < 256 else 16)   # a small loose-file set counts file by file, not one batch of 16 at 0%
     trees, defer = {}, []
     for rel, uniq, pr, extra in results:
         if isinstance(extra, DeferredUnity):
