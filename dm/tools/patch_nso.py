@@ -323,6 +323,22 @@ for _c in UE_CALLS or ():
     struct.pack_into('<I', IMG, _c, NOP)
 if UE_CALLS: print(f'{NAME}: {ue_why}')
 elif ue_why.startswith('[RED] '): print(f'[RED] {NAME}: {ue_why[6:]}: Unreal\'s own allocator runs')
+# A profile may opt in to requiring the cut (game.tsv `ue_malloc_cut 1`, Guilty Gear Strive): its allocator pools cannot fit an
+# iPhone's alias region, so a chain that does not hold fails the rewrite here instead of shipping an IPA that black-screens
+def _ue_malloc_opted_in():
+    profile = os.path.basename(os.environ.get('DM_GAME', '').rstrip('/'))
+    if not profile or NAME != 'main': return False
+    roots = [os.path.join(os.path.dirname(os.path.abspath(__file__)), '../games')] + [d for d in os.environ.get('DM_GAMES_DIR', '').split(os.pathsep) if d]
+    for root in roots:
+        try:
+            with open(os.path.join(root, profile, 'game.tsv'), encoding='utf-8') as fh:
+                return any(c[0] == 'ue_malloc_cut' and len(c) > 1 and c[1].strip() == '1'
+                           for c in (line.rstrip('\n').split('\t') for line in fh) if c)
+        except OSError:
+            continue
+    return False
+if not UE_CALLS and _ue_malloc_opted_in():
+    sys.exit(f'[RED] {NAME}: ue_malloc_cut is on for this profile but the FMallocBinned3 chain did not hold: {ue_why or "no Binned3 allocator found"}')
 
 # ---- Unity's ALLOC_BUCKET BucketAllocator (main: dm/tools/unity_bucket.py finds its construction by the allocator's name, without a build ID) ----
 # Unity 2019 reserves (255 + 1) x 4 MB for it at once; its block limit is cut to what 256 MB holds (a platform limit: an iPhone's alias region is 4.375 GB)
