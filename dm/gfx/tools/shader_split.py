@@ -4269,7 +4269,7 @@ def oodle_stop():
     if _OODLE is None: return
     p, err = _OODLE; _OODLE = None
     if p is not None: _oodle_close(p)
-    err.close()
+    err.close(); os.unlink(err.name)
 
 def oodle_ask(comp, n, *, legacy_lzna=False):
     """The game's own decoder: OodleLZ_Decompress (Trinity's packs are Oodle Mermaid, Pokémon Legends: Arceus's GFPAK entries Oodle Kraken, and Oodle is linked into main), or LZ5_decompress_safe (DRAGON QUEST XI S's legacy Unreal paks):
@@ -4280,7 +4280,7 @@ def oodle_ask(comp, n, *, legacy_lzna=False):
         import tempfile
         host, mods = os.environ.get('DM_OODLE_HOST'), os.environ.get('DM_OODLE_MODULES')
         if not host or not mods: red('Oodle- or LZ5-compressed game files: set DM_OODLE_HOST (the Mac host, make -C dm/host GAME=<id> dmhost) and DM_OODLE_MODULES (the rewritten modules) to decode them with the game\'s own decoder')
-        err = tempfile.TemporaryFile()
+        err = tempfile.NamedTemporaryFile(delete=False, prefix='dm-oodle-')   # a named file: a Windows TemporaryFile's handle loses a child's stderr, and oodle_supposed reads that output to tell "no decoder" from a dead host
         _OODLE = (subprocess.Popen([host, mods], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err, env=dict(os.environ, DM_OODLE_SERVE='1')), err)
         _OODLE_FIN = Finalize(None, oodle_stop, exitpriority=0)
     p, err = _OODLE

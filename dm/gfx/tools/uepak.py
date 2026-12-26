@@ -199,7 +199,7 @@ class OodleHost:
     host = the Mac host built for the game, modules = its rewritten modules, env = the host's environment (default: this process's)"""
     def __init__(self, host, modules, env=None):
         import subprocess, tempfile
-        self.err = tempfile.TemporaryFile()
+        self.err = tempfile.NamedTemporaryFile(delete=False, prefix='dm-oodle-')   # named: a Windows TemporaryFile's handle loses a child's stderr (shader_split.py oodle_ask)
         self.p = subprocess.Popen([str(host), str(modules)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.err, env=dict(env or os.environ, DM_OODLE_SERVE='1'))
         self.n = 0
     def __call__(self, comp, n):
@@ -217,6 +217,7 @@ class OodleHost:
             self.p.stdin.close()
             try: self.p.wait(10)
             except Exception: self.p.kill()
+        self.err.close(); os.unlink(self.err.name)
 
 class R:
     """A reader over a table from the game files (what = its name in the errors): a read past its end is the ValueError of a damaged file, not a struct.error or a short slice"""
