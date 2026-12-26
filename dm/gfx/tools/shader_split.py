@@ -1809,7 +1809,7 @@ def datnx_jobs(files, parts=64):
         if not need_lzham and any(e[4] == datnx.FLAG_LZHAM for e in entries): need_lzham = True
     if need_lzham:
         try: lzham.load()
-        except ValueError as e:
+        except (ValueError, OSError) as e:   # OSError: the native build does not load on this platform (Windows)
             return [(path, rel, (DATNX, None, str(e))) for path, rel, _ in found] + jobs, consumed
     step = max(sum(max(e[3], 1) for _, _, entries in found for e in entries) // parts, 1)
     for path, rel, entries in found:
