@@ -143,6 +143,20 @@
 
 ## Build tools
 
+### Every host file fails with `unsupported argument 'apple-a18' to '-mcpu='` on Windows/Linux
+
+- **Symptom:** the app build fails on every host source file at once with `error: unsupported argument 'apple-a18' to '-mcpu='`, after the shaders compiled fine.
+- **Cause:** `win/build_app.py` copied `-mcpu=apple-a18` from `dm/ios/project.yml`, where Xcode's clang accepts it. The upstream LLVM clang the Windows/Linux workflows install is older than the apple-a18 CPU definition and rejects the flag before compiling anything. The flag exists because the host assembly contains LSE atomic instructions, which the default baseline does not accept; every Apple chip since A12 (and M1) has LSE, so apple-a18 itself is not required — it only tunes scheduling, and the IPA still runs on older phones (the deployment target, not `-mcpu`, gates the OS).
+- **Fix:** `build_app.pick_mcpu` probes the clang with a syntax-only compile and takes the newest of apple-a18 down to apple-a12 that it accepts, logging the fallback; `NXW_MCPU` overrides. The Mac/Xcode build is unchanged. The same run's artifact upload also died with `Maximum call stack size exceeded`: a recursive diagnostics glob made upload-artifact walk the whole stage tree (60k shader files). The workflows now upload the IPA/RomFS (`compression-level: 0`, they are already compressed) separately from diagnostics named by explicit small paths, with no recursive glob over the stage tree.
+- **Found on:** Guilty Gear Strive (0100AB401F136000), universal workflow run #9 (Windows, 2026-12-24): all 60,378 shaders compiled, then 184/184 host files rejected and the upload step overflowed. Applies to every Windows/Linux build whose clang predates apple-a18.
+
+### The app link fails with `malformed file` / `unknown architecture` on SDK `.tbd` stubs
+
+- **Symptom:** the app build compiles, then `ld64.lld` cannot load the iPhoneOS SDK's text stubs (Foundation, CoreGraphics, CoreFoundation, AVFAudio, IOKit, CoreMotion, ...): `malformed file`, `unknown architecture`, targets `[arm64e-ios, arm64e.x1-ios]`; `FAIL: link failed`, no IPA.
+- **Cause:** Xcode 27 lists a new `arm64e.x1` slice in every `.tbd` stub. Released `ld64.lld` builds that predate the name reject the whole stub instead of ignoring the unknown slice. The build links `arm64` against the `arm64e` stubs (the only slice the SDK lists for most libraries), so the x1 slice is never the one being linked; it carries the same exports for a newer CPU.
+- **Fix:** `toolchain.fix_tbd_targets` rewrites the extracted SDK's stubs, renaming `arm64e.x1-<platform>` to `arm64e-<platform>` in `targets:` lists and dropping the duplicate where both were listed (renaming, not deleting, keeps a list from going empty). `win/sdk/extract_xip.py` runs it at extraction and `win/build_app.py` runs it again before linking, so an SDK extracted before the fix also links; it is idempotent and touches only `.tbd` files. No newer LLVM is required, though one that knows `arm64e.x1` links the unrewritten stubs too.
+- **Found on:** Guilty Gear Strive (0100AB401F136000), universal workflow run #10 (Windows, 2026-12-25): 60,377/60,378 shaders compiled and the shader cache saved, then the app build failed at the link in 26 s. Applies to every Windows/Linux build linking against an Xcode 27 SDK with an older `ld64.lld`.
+
 ### Stopping a build left its tools running
 
 - **Symptom:** after the NSP script was stopped in Spyder (its interrupt), or by a front end's SIGTERM, the tool it was running went on: a shader build or `build_ipa.sh`'s `xcodebuild` kept the CPU busy and wrote into the build folder that the next build reads, and the script could wait for it with no end. A regression run (`regress.py`) stopped during a shader build whose direct child ignored SIGTERM for 10 s left the build's workers running. A tool's child still writing after the tool's own exit was taken for a finished step.
