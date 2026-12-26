@@ -701,11 +701,61 @@ class MergeShards(unittest.TestCase):
                 (root / 'cache/b-x').mkdir(parents=True); (root / 'cache/b-x/notes.tsv').write_text(text)
             with self.assertRaises(SystemExit): merge_shader_shards.merge(td / 'shader', [a, b])
 
+    def test_library_images_and_cas_databases_union(self):
+        # Run #9: each shard publishes cache/b-<chain>.img + ios/b-<chain>.img (its subset) and
+        # cache/cas-<chain>.db (its compile cache) at the same paths, so byte-compare merge died on
+        # cache/b-<chain>.img after all shards succeeded. The containers union entry by entry; a
+        # duplicated shader shards disagree on drops whole (library + CAS digest + index), a
+        # digest-only CAS conflict drops alone, stage/ and filled.json never carry over.
+        sys.path.insert(0, str(REPO / 'dm/tools'))
+        import shader_cache, shader_lib
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td); shader = td / 'shader'; a, b = td / 'a', td / 'b'
+            chain = 'a' * 12
+            k1, k2, kc = '1' * 16, '2' * 16, '3' * 16
+            d1, d2, dc = 'a' * 64, 'b' * 64, 'c' * 64
+            for root, key, digest, compiler in ((a, k1, d1, 'aaa'), (b, k2, d2, 'bbb')):
+                (root / 'cache').mkdir(parents=True); (root / 'ios').mkdir(parents=True)
+                shader_lib.write({f'{key}_b.metallib': b'lib-' + key.encode(),
+                                  f'{key}_b.json': b'{}',
+                                  f'{"4" * 16}_b.json': b'{"same": 1}',
+                                  f'{kc}_b.json': ('{"chain_compiler": "%s"}' % compiler).encode(),
+                                  f'{kc}_b.metallib': b'lib-' + compiler.encode(),
+                                  '_b_build.json': b'[partial]', 'inputs.tsv': b'stamp'},
+                                 str(root / f'cache/b-{chain}.img'))
+                shader_lib.write({f'{key}_b.metallib': b'ios-' + key.encode()}, str(root / f'ios/b-{chain}.img'))
+                store = shader_cache.Store(root / f'cache/cas-{chain}.db')
+                store.put(f'shader/{digest}/mac/{key}_b.metallib', b'lib-' + key.encode())
+                store.put(f'shader/{dc}/mac/{kc}_b.metallib', b'lib-' + compiler.encode())
+                store.put(f'index/{key}.json', ('{"digest": "%s"}' % digest).encode())
+                store.put(f'index/{kc}.json', ('{"digest": "%s"}' % dc).encode())
+                store.put('metallib/ios/deadbeef.metallib', b'mtl-' + compiler.encode())
+                store.put('stage/0123456789abcdef/mac/x_b.metallib', b'staged')
+                store.put('metallib/filled.json', b'{}')
+                store.close()
+            out = io.StringIO()
+            with mock.patch('sys.stdout', out):
+                self.assertEqual(merge_shader_shards.merge(shader, [a, b]), 3)   # cache img, ios img, cas db
+            self.assertIn(kc, out.getvalue())
+            names = {p.name for p in shader_lib.view(shader / f'cache/b-{chain}').iterdir()}
+            self.assertEqual(names, {f'{k1}_b.metallib', f'{k1}_b.json', f'{k2}_b.metallib', f'{k2}_b.json',
+                                     f'{"4" * 16}_b.json'})
+            names = {p.name for p in shader_lib.view(shader / f'ios/b-{chain}').iterdir()}
+            self.assertEqual(names, {f'{k1}_b.metallib', f'{k2}_b.metallib'})
+            store = shader_cache.Store(shader / f'cache/cas-{chain}.db')
+            try:
+                self.assertEqual(store.names(''), {f'shader/{d1}/mac/{k1}_b.metallib',
+                                                   f'shader/{d2}/mac/{k2}_b.metallib',
+                                                   f'index/{k1}.json', f'index/{k2}.json'})
+            finally:
+                store.close()
+
     def test_universal_workflow_sharding(self):
         y = (REPO / '.github/workflows/universal-ipa.yml').read_text()
         for want in ('shard-windows:', 'shard-linux:', 'needs: shard-windows', 'needs: shard-linux',
                      '--shader-shard', '--shaders-only', 'merge_shader_shards.py', 'shader-shard-Windows-*',
-                     'shader-shard-Linux-*', 'default: "1"'):
+                     'shader-shard-Linux-*', 'default: "1"', 'reuse_shard_run_id',
+                     'inputs.reuse_shard_run_id ==', 'run-id: ${{ inputs.reuse_shard_run_id'):
             self.assertIn(want, y)
 
 
