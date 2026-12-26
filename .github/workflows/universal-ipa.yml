@@ -19,6 +19,10 @@ name: Universal IPA Builder (Windows + Linux)
 # pairs stay together), upload shader/cache + shader/ios, and the final
 # job merges them, restores every shader from the merged CAS, stamps,
 # packs and saves the merged cache. shards=1 is the original single job.
+# reuse_shard_run_id: a previous run whose shader-shard-<OS>-* artifacts (retention 1 day) the final
+# job downloads and merges instead of recompiling the matrix -- for a final-job failure (merge, link,
+# pack) after every shard succeeded. Same title/package/shards/chain as that run, or the merged CAS
+# simply misses and the final job recompiles what it cannot restore.
 # Extracted layouts build with --existing-build --title-id and need no
 # original packages and no prod.keys; the game must have a profile in
 # dm/games. Package layout uses the normal NSP path.
@@ -83,6 +87,11 @@ on:
           - both
           - ipa-only
           - img-only
+      reuse_shard_run_id:
+        description: "Reuse shader-shard artifacts from this previous run ID instead of recompiling shards (needs shards > 1; artifacts expire after 1 day)"
+        required: false
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -95,7 +104,7 @@ concurrency:
 jobs:
   shard-windows:
     name: Shader shard Windows ${{ matrix.shard }}/${{ inputs.shards }}
-    if: (inputs.runner == 'windows' || inputs.runner == 'both') && inputs.shards != '1'
+    if: (inputs.runner == 'windows' || inputs.runner == 'both') && inputs.shards != '1' && inputs.reuse_shard_run_id == ''
     strategy:
       fail-fast: false
       matrix:
@@ -342,7 +351,7 @@ jobs:
           path: |
             ${{ runner.temp }}/prepared/stage/*_build/shader/cache
             ${{ runner.temp }}/prepared/stage/*_build/shader/ios
-          key: shader-${{ runner.os }}-${{ inputs.title_id }}-${{ inputs.package_version }}-${{ hashFiles('dm/gfx/tools/dmsh_*.py', 'dm/gfx/tools/dmsh_chain.lock', 'dm/gfx/tools/own_compilers.py', 'dm/gfx/tools/shader_split.py', 'dm/gfx/tools/tool_lock.py', 'dm/gfx/tools/dmsh_xlate/Program.cs', 'dm/ios/tools/ios_metal.py', 'dm/gfx/nvn/dmsh_chain.h') }}
+          key: shader-${{ runner.os }}-${{ inputs.title_id }}-${{ inputs.package_version }}-${{ hashFiles('dm/gfx/tools/dmsh_*.py', 'dm/gfx/tools/dmsh_chain.lock', 'dm/gfx/tools/own_compilers.py', 'dm/gfx/tools/shader_split.py', 'dm/gfx/tools/tool_lock.py', 'dm/gfx/tools/dmsh_xlate/Program.cs', 'dm/ios/tools/ios_metal.py', 'dm/gfx/nvn/dmsh_chain.h', 'win/merge_shader_shards.py') }}
           restore-keys: |
             shader-${{ runner.os }}-${{ inputs.title_id }}-${{ inputs.package_version }}-
             shader-Linux-${{ inputs.title_id }}-${{ inputs.package_version }}-
@@ -429,6 +438,8 @@ jobs:
         shell: pwsh
         env:
           PREPARED_URL: ${{ inputs.prepared_build_url }}
+          REUSE_SHARD_RUN_ID: ${{ inputs.reuse_shard_run_id }}
+          SHARDS: ${{ inputs.shards }}
         run: |
           # The link may carry a download token in its query: mask it
           # before anything can echo it, and never print it ourselves.
@@ -439,6 +450,9 @@ jobs:
             $q = ($env:PREPARED_URL -split '\?', 2)[1]
             if ($q) { Write-Host "::add-mask::$q" }
           }
+          if ($env:REUSE_SHARD_RUN_ID -and $env:REUSE_SHARD_RUN_ID -notmatch '^[0-9]+$') { throw "reuse_shard_run_id must be a numeric run ID." }
+          if ($env:REUSE_SHARD_RUN_ID -and $env:SHARDS -eq '1') { throw "reuse_shard_run_id needs shards > 1 (the shard count of the run being reused)." }
+          if ($env:REUSE_SHARD_RUN_ID) { Write-Host "Reusing shader-shard artifacts from run $env:REUSE_SHARD_RUN_ID; the shard matrix is skipped." }
           if ($env:TITLE_ID -notmatch '^[0-9A-Fa-f]{16}$') { throw "title_id must be 16 hex characters." }
           "TITLE_ID=$($env:TITLE_ID.ToUpperInvariant())" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
           if ($env:PACKAGE_VERSION -notmatch '^v[0-9]+$') { throw "package_version must look like v0 or v524288." }
@@ -648,7 +662,7 @@ jobs:
           path: |
             ${{ runner.temp }}/prepared/stage/*_build/shader/cache
             ${{ runner.temp }}/prepared/stage/*_build/shader/ios
-          key: shader-${{ runner.os }}-${{ inputs.title_id }}-${{ inputs.package_version }}-${{ hashFiles('dm/gfx/tools/dmsh_*.py', 'dm/gfx/tools/dmsh_chain.lock', 'dm/gfx/tools/own_compilers.py', 'dm/gfx/tools/shader_split.py', 'dm/gfx/tools/tool_lock.py', 'dm/gfx/tools/dmsh_xlate/Program.cs', 'dm/ios/tools/ios_metal.py', 'dm/gfx/nvn/dmsh_chain.h') }}
+          key: shader-${{ runner.os }}-${{ inputs.title_id }}-${{ inputs.package_version }}-${{ hashFiles('dm/gfx/tools/dmsh_*.py', 'dm/gfx/tools/dmsh_chain.lock', 'dm/gfx/tools/own_compilers.py', 'dm/gfx/tools/shader_split.py', 'dm/gfx/tools/tool_lock.py', 'dm/gfx/tools/dmsh_xlate/Program.cs', 'dm/ios/tools/ios_metal.py', 'dm/gfx/nvn/dmsh_chain.h', 'win/merge_shader_shards.py') }}
           restore-keys: |
             shader-${{ runner.os }}-${{ inputs.title_id }}-${{ inputs.package_version }}-
             shader-Linux-${{ inputs.title_id }}-${{ inputs.package_version }}-
@@ -659,6 +673,8 @@ jobs:
         with:
           pattern: shader-shard-Windows-*
           path: ${{ runner.temp }}/shard-artifacts
+          run-id: ${{ inputs.reuse_shard_run_id || github.run_id }}
+          github-token: ${{ github.token }}
 
       - name: Merge shader shards
         if: inputs.shards != '1'
@@ -785,7 +801,7 @@ jobs:
           retention-days: 30
   shard-linux:
     name: Shader shard Linux ${{ matrix.shard }}/${{ inputs.shards }}
-    if: (inputs.runner == 'linux' || inputs.runner == 'both') && inputs.shards != '1'
+    if: (inputs.runner == 'linux' || inputs.runner == 'both') && inputs.shards != '1' && inputs.reuse_shard_run_id == ''
     strategy:
       fail-fast: false
       matrix:
@@ -1061,7 +1077,7 @@ jobs:
           path: |
             ${{ runner.temp }}/prepared/stage/*_build/shader/cache
             ${{ runner.temp }}/prepared/stage/*_build/shader/ios
-          key: shader-${{ runner.os }}-${{ inputs.title_id }}-${{ inputs.package_version }}-${{ hashFiles('dm/gfx/tools/dmsh_*.py', 'dm/gfx/tools/dmsh_chain.lock', 'dm/gfx/tools/own_compilers.py', 'dm/gfx/tools/shader_split.py', 'dm/gfx/tools/tool_lock.py', 'dm/gfx/tools/dmsh_xlate/Program.cs', 'dm/ios/tools/ios_metal.py', 'dm/gfx/nvn/dmsh_chain.h') }}
+          key: shader-${{ runner.os }}-${{ inputs.title_id }}-${{ inputs.package_version }}-${{ hashFiles('dm/gfx/tools/dmsh_*.py', 'dm/gfx/tools/dmsh_chain.lock', 'dm/gfx/tools/own_compilers.py', 'dm/gfx/tools/shader_split.py', 'dm/gfx/tools/tool_lock.py', 'dm/gfx/tools/dmsh_xlate/Program.cs', 'dm/ios/tools/ios_metal.py', 'dm/gfx/nvn/dmsh_chain.h', 'win/merge_shader_shards.py') }}
           restore-keys: |
             shader-${{ runner.os }}-${{ inputs.title_id }}-${{ inputs.package_version }}-
             shader-Windows-${{ inputs.title_id }}-${{ inputs.package_version }}-
@@ -1180,8 +1196,15 @@ jobs:
         shell: bash
         env:
           PREPARED_URL: ${{ inputs.prepared_build_url }}
+          REUSE_SHARD_RUN_ID: ${{ inputs.reuse_shard_run_id }}
+          SHARDS: ${{ inputs.shards }}
         run: |
           set -euo pipefail
+          if [ -n "$REUSE_SHARD_RUN_ID" ]; then
+            case "$REUSE_SHARD_RUN_ID" in *[!0-9]*) echo "::error::reuse_shard_run_id must be a numeric run ID."; exit 1;; esac
+            if [ "$SHARDS" = "1" ]; then echo "::error::reuse_shard_run_id needs shards > 1 (the shard count of the run being reused)."; exit 1; fi
+            echo "Reusing shader-shard artifacts from run $REUSE_SHARD_RUN_ID; the shard matrix is skipped."
+          fi
           # The link may carry a download token in its query: mask it
           # before anything can echo it, and never print it ourselves.
           # (It still shows in the run's dispatch inputs, so prefer a
@@ -1425,7 +1448,7 @@ jobs:
           path: |
             ${{ runner.temp }}/prepared/stage/*_build/shader/cache
             ${{ runner.temp }}/prepared/stage/*_build/shader/ios
-          key: shader-${{ runner.os }}-${{ inputs.title_id }}-${{ inputs.package_version }}-${{ hashFiles('dm/gfx/tools/dmsh_*.py', 'dm/gfx/tools/dmsh_chain.lock', 'dm/gfx/tools/own_compilers.py', 'dm/gfx/tools/shader_split.py', 'dm/gfx/tools/tool_lock.py', 'dm/gfx/tools/dmsh_xlate/Program.cs', 'dm/ios/tools/ios_metal.py', 'dm/gfx/nvn/dmsh_chain.h') }}
+          key: shader-${{ runner.os }}-${{ inputs.title_id }}-${{ inputs.package_version }}-${{ hashFiles('dm/gfx/tools/dmsh_*.py', 'dm/gfx/tools/dmsh_chain.lock', 'dm/gfx/tools/own_compilers.py', 'dm/gfx/tools/shader_split.py', 'dm/gfx/tools/tool_lock.py', 'dm/gfx/tools/dmsh_xlate/Program.cs', 'dm/ios/tools/ios_metal.py', 'dm/gfx/nvn/dmsh_chain.h', 'win/merge_shader_shards.py') }}
           restore-keys: |
             shader-${{ runner.os }}-${{ inputs.title_id }}-${{ inputs.package_version }}-
             shader-Windows-${{ inputs.title_id }}-${{ inputs.package_version }}-
@@ -1436,6 +1459,8 @@ jobs:
         with:
           pattern: shader-shard-Linux-*
           path: ${{ runner.temp }}/shard-artifacts
+          run-id: ${{ inputs.reuse_shard_run_id || github.run_id }}
+          github-token: ${{ github.token }}
 
       - name: Merge shader shards
         if: inputs.shards != '1'
