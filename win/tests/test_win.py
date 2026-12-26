@@ -50,6 +50,25 @@ class WineSpeed(unittest.TestCase):
         self.assertIn('WINEFSYNC: "1"', y)
 
 
+class SdkCuts(unittest.TestCase):
+    def test_matched_cuts_win_overlaps_and_auto_fills_the_rest(self):
+        # run #6: sdk_patches.py defines MATCH_CUTS and no CUTS; injecting auto cuts alone would make
+        # patch_nso.py skip MATCH_CUTS and lose the reviewed 2 MB alignment cuts
+        matched = [(0x10, '08fca752', '087ca052', 'node'), (0x64, '0b40a052', '0b04a052', 'align 32 MB class to 2 MB'),
+                   (0x6c, '0a00a852', '0a04a052', 'align 1 GB class to 2 MB')]
+        auto = [(0x10, '08fca752', '087ca052', 'node (auto)'), (0x6c, '0a00a852', '0a80a052', 'align 1 GB class to 32 MB (auto)'),
+                (0x99, 'aaaaaaaa', 'bbbbbbbb', 'auto only')]
+        self.assertEqual(build_ipa_windows.merge_sdk_cuts(matched, auto), matched + [auto[2]])
+        self.assertEqual(build_ipa_windows.merge_sdk_cuts([], auto), auto)          # unreviewed sdk: auto fallback
+        self.assertEqual(build_ipa_windows.merge_sdk_cuts(matched, []), matched)
+
+    def test_sdk_patches_may_have_no_cuts_table(self):
+        src = (WIN / 'build_ipa_windows.py').read_text()
+        self.assertNotIn("import_module('sdk_patches').CUTS", src)
+        self.assertIn("getattr(sp, 'CUTS', None)", src)
+        self.assertIn("getattr(sp, 'MATCH_CUTS', None)", src)
+
+
 class Mcpu(unittest.TestCase):
     def test_falls_back_when_clang_rejects_apple_m1(self):
         seen = []
