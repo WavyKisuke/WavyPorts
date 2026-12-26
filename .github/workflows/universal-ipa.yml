@@ -105,7 +105,7 @@ jobs:
     env:
       PYTHONUTF8: "1"
       PYTHONIOENCODING: "utf-8"
-      GH_TOKEN: ${{ secrets.PORTS_TOKEN }}
+      GH_TOKEN: ${{ secrets.HINOKAMI_STORAGE_TOKEN || secrets.PORTS_TOKEN }}
       TITLE_ID: ${{ inputs.title_id }}
       PACKAGE_VERSION: ${{ inputs.package_version }}
       PREPARED_TAG: ${{ inputs.prepared_build_tag }}
@@ -391,7 +391,7 @@ jobs:
     env:
       PYTHONUTF8: "1"
       PYTHONIOENCODING: "utf-8"
-      GH_TOKEN: ${{ secrets.PORTS_TOKEN }}
+      GH_TOKEN: ${{ secrets.HINOKAMI_STORAGE_TOKEN || secrets.PORTS_TOKEN }}
       TITLE_ID: ${{ inputs.title_id }}
       PACKAGE_VERSION: ${{ inputs.package_version }}
       PREPARED_TAG: ${{ inputs.prepared_build_tag }}
@@ -757,7 +757,7 @@ jobs:
       WINEDEBUG: "-all"
       WINEFSYNC: "1"
       WINEDLLOVERRIDES: "mscoree,mshtml="
-      GH_TOKEN: ${{ secrets.PORTS_TOKEN }}
+      GH_TOKEN: ${{ secrets.HINOKAMI_STORAGE_TOKEN || secrets.PORTS_TOKEN }}
       TITLE_ID: ${{ inputs.title_id }}
       PACKAGE_VERSION: ${{ inputs.package_version }}
       PREPARED_TAG: ${{ inputs.prepared_build_tag }}
@@ -1098,7 +1098,7 @@ jobs:
       WINEDEBUG: "-all"
       WINEFSYNC: "1"
       WINEDLLOVERRIDES: "mscoree,mshtml="
-      GH_TOKEN: ${{ secrets.PORTS_TOKEN }}
+      GH_TOKEN: ${{ secrets.HINOKAMI_STORAGE_TOKEN || secrets.PORTS_TOKEN }}
       TITLE_ID: ${{ inputs.title_id }}
       PACKAGE_VERSION: ${{ inputs.package_version }}
       PREPARED_TAG: ${{ inputs.prepared_build_tag }}
