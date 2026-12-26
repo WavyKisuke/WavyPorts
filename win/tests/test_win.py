@@ -750,6 +750,53 @@ class MergeShards(unittest.TestCase):
             finally:
                 store.close()
 
+    def test_merged_image_library_passes_final_build_check(self):
+        # Run #10: merge and the upstream full build passed -- it stamps the iOS library and packs
+        # shader/ios/b-<chain>/ into b-<chain>.img, removing the folder -- then win/build_app.py died
+        # "no iOS shader libraries .../shader/ios/b-<chain>" because it globbed the folder for loose
+        # .metallib files. The final check, stamp, split part and pack map must all read the image.
+        sys.path.insert(0, str(REPO / 'dm/tools'))
+        import shader_lib
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td); shader = td / 'shader'; chain = 'a' * 12
+            for i, key in enumerate(('1' * 16, '2' * 16)):
+                root = td / f'shard{i}'; (root / 'ios').mkdir(parents=True)
+                shader_lib.write({f'{key}_b.metallib': b'ios-' + key.encode(),
+                                  f'{key}_bp.metallib': b'pull-' + key.encode()},
+                                 str(root / f'ios/b-{chain}.img'))
+            self.assertEqual(merge_shader_shards.merge(shader, [td / 'shard0', td / 'shard1']), 1)
+            lib = shader / f'ios/b-{chain}'
+            # the full build stamps and repacks: inputs.tsv inside the image, no folder beside it
+            entries = {p.name: p.read_bytes() for p in shader_lib.view(lib).iterdir()}
+            entries['inputs.tsv'] = b'game\t0100AB401F136000\ninputs\tdeadbeef\n'
+            shader_lib.write(entries, str(lib) + '.img')
+            self.assertFalse(lib.exists()); self.assertTrue(Path(str(lib) + '.img').is_file())
+            self.assertTrue(build_app.library_has(lib))
+            self.assertIn('game\t0100AB401F136000', build_app.library_stamp(lib))
+            self.assertEqual(build_app.library_size(lib), Path(str(lib) + '.img').stat().st_size)
+            part, src = build_app.library_part(lib, f'b-{chain}', td / 'work', skip_bp=True)
+            self.assertEqual(part, f'msl/b-{chain}.img')
+            names = {p.name for p in shader_lib.view(src).iterdir()}
+            self.assertNotIn(f'{"1" * 16}_bp.metallib', names)   # pulling libraries stay out of a split part
+            # and pack_ipa takes the folder-path map build_app passes, landing msl/b-<chain>.img in the IPA
+            app = td / 'DmIOS.app'; app.mkdir(); (app / 'DmIOS').write_bytes(b'x')
+            ipa = td / 'a.ipa'
+            subprocess.run([sys.executable, str(REPO / 'dm/ios/tools/pack_ipa.py'), str(ipa),
+                            '--skip-suffix', '_bp.metallib', f'Payload/DmIOS.app={app}',
+                            f'Payload/DmIOS.app/msl/b-{chain}={lib}'],
+                           check=True, capture_output=True)
+            with zipfile.ZipFile(ipa) as z:
+                self.assertIn(f'Payload/DmIOS.app/msl/b-{chain}.img', z.namelist())
+            # a loose folder library (older pipeline) still passes the same check
+            folder = td / f'ios2/b-{chain}'; folder.mkdir(parents=True)
+            (folder / f'{"3" * 16}_b.metallib').write_bytes(b'lib')
+            (folder / 'inputs.tsv').write_text('game\tX\n')
+            self.assertTrue(build_app.library_has(folder))
+            self.assertEqual(build_app.library_stamp(folder), ['game\tX'])
+            self.assertEqual(build_app.library_part(folder, f'b-{chain}', td / 'w2', True),
+                             (f'msl/b-{chain}', folder))
+
+
     def test_universal_workflow_sharding(self):
         y = (REPO / '.github/workflows/universal-ipa.yml').read_text()
         for want in ('shard-windows:', 'shard-linux:', 'needs: shard-windows', 'needs: shard-linux',
