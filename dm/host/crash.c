@@ -235,6 +235,11 @@ static void crash_gate(int sig) {
     uintptr_t me = (uintptr_t)pthread_self(), none = 0;
     if (atomic_compare_exchange_strong(&g_crash_owner, &none, me)) { alarm(15); return; }
     if (none == me) _exit(128 + sig);
+    // The 15 s safety alarm is process-directed: it can land on a thread that is not printing the dump (Guilty Gear Strive run #24: it landed on the UI
+    // thread, which parked here in pause() while the crashing thread spun on an undeliverable nested SIGBUS, and the black screen never ended). A SIGALRM
+    // that finds a dump already owned is that safety expiring, whoever receives it: end the process instead of parking. A first-entry SIGALRM (the
+    // DM_WATCH timeout, no owner yet) still claims ownership above and dumps as before.
+    if (sig == SIGALRM) _exit(128 + sig);
     for (;;) pause();
 }
 __attribute__((weak)) void dm_gfx_addr_note(uint64_t a, char *note, size_t n) { (void)a; if (n) note[0] = 0; }   // nvn_mtl.m provides the strong definition

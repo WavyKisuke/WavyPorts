@@ -1,6 +1,10 @@
 // Horizon kernel system calls (triggered by the SDK runtime once the SDK is loaded). Only what the P1 boot chain needs is implemented: memory layout + heap + query + debug output + timing.
 // Register convention: inputs w1.. / outputs w0=Result, x1=value (GetInfo / SetHeapSize), consistent with the public Horizon ABI.
 #include "dm.h"
+#include "guest_as.h"
+#ifndef DM_GAME_REGION_CAP
+#define DM_GAME_REGION_CAP 0   // synthetic test profiles without the generated header row
+#endif
 #include <sys/mman.h>
 #include <sys/mount.h>
 #include <sys/resource.h>
@@ -524,6 +528,22 @@ static void mem_init_once(void) {
     int expand_stack = 0, expand_alias = 0;
 #endif
     g_as = reserve_guest_as(stack_offset, base_stack, base_alias, padding, expand_stack, expand_alias, &stack, &alias);
+#if TARGET_OS_IPHONE
+    if (g_as == MAP_FAILED) {
+        // An oversized profile (a Mac bring-up layout: Guilty Gear Strive's imported 64 GB alias region reserved
+        // 64.62 GiB and died in mmap, errno 12) on a device without the entitlement for it: retry in the proven
+        // 5 GiB block, the front, heap and stack kept, the alias region taking the cut (guest_as.h,
+        // tests/t_guest_as.c). An entitled device never reaches here, so its large alias region stands.
+        uint64_t capped_alias; int capped;
+        uint64_t total = dm_guest_as_size(stack_offset + base_stack + base_alias, base_alias, 0, base_stack, 1, &capped_alias, &capped);
+        if (total && capped) {
+            LOG("[RED] [mem] guest AS capped for iOS: reserving %.2f GiB failed, retrying %.2f GiB with a %.3f GiB alias region (no extended-virtual-addressing entitlement assumed)",
+                (stack_offset + base_stack + base_alias) / 1073741824.0, total / 1073741824.0, capped_alias / 1073741824.0);
+            stack = base_stack; alias = (size_t)capped_alias;
+            g_as = reserve_guest_as(stack_offset, base_stack, alias, padding, 0, 0, &stack, &alias);
+        }
+    }
+#endif
     size_t alias_offset = stack_offset + stack;
     g_reserve = alias_offset + alias;
     if (g_as == MAP_FAILED) {
@@ -1149,7 +1169,7 @@ static void *alias_windows_thread(void *arg) {
 // A region of 256 MB or more is logged when made; DM_REGIONS=<file> writes the live table every 2 s (the NSP script's heap check reads it, with a Switch-sized DM_ALIAS_SIZE)
 typedef struct { uint64_t off, size, via; char who[40]; } region_t;   // via: the outermost sdk return address on the way (the SDK API the request came through)
 static region_t *g_rgn; static int g_nrgn, g_rgn_cap; static pthread_mutex_t g_rgn_lock = PTHREAD_MUTEX_INITIALIZER;   // grows as needed: Unity 6 takes all its memory as regions
-static _Thread_local uint64_t t_rgn_size, t_rgn_via; static _Thread_local char t_rgn_who[40];
+static _Thread_local uint64_t t_rgn_size, t_rgn_via, t_rgn_out, t_rgn_asked; static _Thread_local char t_rgn_who[40];
 // Where a request at an sdk function's entry gate returns to in the game: buf gets "main+0x…", *via the outermost sdk return address on the way (0 = none)
 static void guest_caller(const uint64_t *r, char *buf, size_t n, uint64_t *via) {
     // at the function's entry the return address is the x30 the gate block pushed (at the block's sp, regs[99]: x29, x30; entry.S), x30 itself holds the gate's own
@@ -1164,13 +1184,45 @@ static void guest_caller(const uint64_t *r, char *buf, size_t n, uint64_t *via) 
     if (m) snprintf(buf, n, "%s+%#llx", m->name, (unsigned long long)(lr - (uint64_t)(uintptr_t)m->base));
     else snprintf(buf, n, "%#llx", (unsigned long long)lr);
 }
+#define STDALLOC_LATER 0x10000000ull
+// What the alias region has room for in one more region: past the end of the regions made so far, less STDALLOC_LATER for those made later, in 32 MB steps (0 = none)
+static uint64_t alias_room(void) {
+    mem_init();
+    uint64_t reach = 0x3e00000;   // the node area with the SDK-wide cut (sdk_patches.py); a build without it keeps 1 GB, and a 12 GB request fails there as before
+    pthread_mutex_lock(&g_rgn_lock);
+    for (int i = 0; i < g_nrgn; i++) if (g_rgn[i].off + g_rgn[i].size > reach) reach = g_rgn[i].off + g_rgn[i].size;
+    pthread_mutex_unlock(&g_rgn_lock);
+    return g_alias_cap > reach + STDALLOC_LATER ? (g_alias_cap - reach - STDALLOC_LATER) & ~0x1ffffffull : 0;
+}
 static void region_ask(uint64_t *r, int param) {
     (void)param;
-    t_rgn_size = r[2]; guest_caller(r, t_rgn_who, sizeof t_rgn_who, &t_rgn_via);
+    guest_caller(r, t_rgn_who, sizeof t_rgn_who, &t_rgn_via);
+    // A request larger than the whole alias region can only fail here (the Switch's is 64 GB, an iPhone's about 4.4 GB). With the profile's
+    // region_cap (or DM_REGION_CAP=1 in env.txt) it is given the room instead, as StandardAllocator::Initialize is below: the alias region less
+    // the regions already made (at least the SDK's 62 MB node area) and 256 MB for regions made later, in 32 MB steps. Guilty Gear Strive
+    // (Unreal Engine 4, SDK 14.3): its nninitStartup reserves the engine region only when -SwitchVirtualAddressSpaceSize= is absent (the Pikmin 4
+    // trap), so the profile's game_args cap left the region base 0, no [mem] address region line was logged, and the first allocator use in
+    // main's static constructors (init_array[13]) parked in a condition-variable wait (svc 0x1C, lock sdk+0xdb807c, tag = pre-word = 0x1001,
+    // timeout -1: a legit wait whose predicate was never set up). The rewriter's generic engine-region gate (ue_region.py) caps the size
+    // variable and the request together where its chain holds, and then this gate sees a request that already fits and changes nothing;
+    // region_cap is the fallback for a build where that chain does not hold. Off by default: an allocator that places by fixed offsets in its
+    // region (Super Smash Bros. Ultimate's page allocator) would rather fail than shrink, so only a profile that asks for it gets it.
+    t_rgn_out = r[1]; t_rgn_asked = r[2];   // VammManager::AllocateAddressRegion(this, uintptr_t *out, size_t size): region_got tells the engine the capped size (below)
+    if ((DM_GAME_REGION_CAP || getenv("DM_REGION_CAP")) && r[2] > 0x10000000ull) {
+        uint64_t room = alias_room();
+        if (room && r[2] > room) {
+            LOG("[mem] AllocateAddressRegion(%.2f GB) returning to %s: %.2f GB of address space, what the alias region has room for (region_cap)",
+                r[2] / 1073741824.0, t_rgn_who, room / 1073741824.0);
+            r[2] = room;
+        }
+    }
+    t_rgn_size = r[2];
+    if (t_rgn_size >= 0x10000000) LOG("[mem] address region ask %.2f GB, returning to %s", t_rgn_size / 1073741824.0, t_rgn_who);
 }
 static void region_got(uint64_t *r, int param) {
     mem_init();
     uint64_t a = param >= 0 && param < 31 ? r[param] : 0, ab = (uint64_t)(uintptr_t)g_alias;
+    uint64_t asked = t_rgn_asked, out = t_rgn_out; t_rgn_asked = 0; t_rgn_out = 0;   // this ask is answered here, capped or not
     if (a < ab || a - ab >= g_alias_cap) return;
     pthread_mutex_lock(&g_rgn_lock);
     if (g_nrgn == g_rgn_cap) {
@@ -1182,6 +1234,25 @@ static void region_got(uint64_t *r, int param) {
     pthread_mutex_unlock(&g_rgn_lock);
     if (!kept) { static _Atomic int once; if (!atomic_fetch_add(&once, 1)) LOG("[RED] address region table: out of memory at %d regions, later ones are not in it", g_nrgn); }
     if (t_rgn_size >= 0x10000000) LOG("[mem] address region %.2f GB at alias +%.2f GB, returning to %s", t_rgn_size / 1073741824.0, (a - ab) / 1073741824.0, t_rgn_who);
+    // Tell the engine the true size. region_cap shrinks only this SDK request; the engine's own size global still holds the original ask
+    // (Guilty Gear Strive run #24: 62 GB believed, 4.06 GB granted, FMallocBinned3 committed past the real end and its AllocateMemoryPage
+    // failure path recursed into a stack overflow). Pikmin 4's nninitStartup keeps base and size as adjacent qwords and stores the size
+    // before the call (its patches.py cuts both orr sites); Guilty Gear's is the same UE family with the same trap. So: if the qword
+    // beside the out pointer still equals the original ask, it is that size global -- write the capped size before the engine resumes
+    // and derives end pointers or pool layouts from it. The equality check makes a different layout a log line, not a stray write, and
+    // both the read and the write go through the kernel (vm_read_overwrite / vm_write), so an out pointer at a page edge cannot fault here.
+    if (asked > t_rgn_size && out && !(out & 7)) {
+        int told = 0;
+        for (int k = 0; k < 2 && !told; k++) {
+            uint64_t at = out + (k ? -8 : 8), v = 0; vm_size_t got = 0;
+            if (vm_read_overwrite(mach_task_self(), (vm_address_t)at, 8, (vm_address_t)&v, &got) != KERN_SUCCESS || got != 8 || v != asked) continue;
+            if (vm_write(mach_task_self(), (vm_address_t)at, (vm_offset_t)&t_rgn_size, 8) == KERN_SUCCESS) {
+                LOG("[mem] engine region size told: %.2f GB at out%+d (was %.2f GB, region_cap)", t_rgn_size / 1073741824.0, k ? -8 : 8, asked / 1073741824.0);
+                told = 1;
+            }
+        }
+        if (!told) LOG("[RED] engine region size not told: no qword beside the out pointer holds the %.2f GB ask (region_cap granted %.2f GB); the engine still believes the ask", asked / 1073741824.0, t_rgn_size / 1073741824.0);
+    }
 }
 static void region_free(uint64_t *r, int param) {
     (void)param;
@@ -1197,16 +1268,6 @@ static void region_free(uint64_t *r, int param) {
 // instead: the alias region less the regions already made (at least the SDK's 62 MB node area) and 256 MB for regions made later, in 32 MB steps; the profile key stdalloc_cap sets
 // it instead (Absolum's .NET garbage collector takes 1.5 GB after it). The SDK lays the region out from that size, so it holds; the pool, not the region, bounds what the heap
 // can map. A workaround for the iPhone's address space, not the game: with room for the request (the Mac's 64 GB) nothing changes. Found by symbol in every sdk
-#define STDALLOC_LATER 0x10000000ull
-// What the alias region has room for in one more region: past the end of the regions made so far, less STDALLOC_LATER for those made later, in 32 MB steps (0 = none)
-static uint64_t alias_room(void) {
-    mem_init();
-    uint64_t reach = 0x3e00000;   // the node area with the SDK-wide cut (sdk_patches.py); a build without it keeps 1 GB, and a 12 GB request fails there as before
-    pthread_mutex_lock(&g_rgn_lock);
-    for (int i = 0; i < g_nrgn; i++) if (g_rgn[i].off + g_rgn[i].size > reach) reach = g_rgn[i].off + g_rgn[i].size;
-    pthread_mutex_unlock(&g_rgn_lock);
-    return g_alias_cap > reach + STDALLOC_LATER ? (g_alias_cap - reach - STDALLOC_LATER) & ~0x1ffffffull : 0;
-}
 static void stdalloc_init(uint64_t *r, int param) {
     (void)param;
     if (r[1]) return;   // a heap over memory the game passes in: no address region
@@ -1381,8 +1442,55 @@ static void *regions_thread(void *arg) {
 }
 
 int svc_thread(int num, uint64_t *regs);   // hle_thread.c: thread and synchronization kind
+__attribute__((weak)) uint32_t thr_cur_handle(void) { return 0; }   // hle_thread.c provides the strong definition: the calling guest thread's handle (0 = host thread; standalone tests have none)
 
+// SVC history ring: the last 1024 SVCs (number, x0-x3, call site, thread, result; for the synchronization SVCs also the
+// lock/value word as it was on entry), kept in memory and printed only by dm_svc_history_dump (the thread dump on a hang or
+// crash), so a boot that stops before nnMain shows every SVC it issued -- Guilty Gear Strive's main DT_INIT wait is the
+// 49th SVC of its boot, and what came before it (a thread created or not, a lock taken, a port connected) is the
+// difference between a self-deadlock and waiting for a signal nobody sends. Recording is a relaxed atomic increment and
+// plain stores; a dump racing a running thread may read a slot mid-write, which the sequence number in each line exposes.
+#define SVC_HIST_N 1024
+typedef struct { _Atomic uint64_t seq; int num; uint32_t thr; uint64_t x[4], orig, pre, res; _Atomic int done; } svc_hist_t;
+static svc_hist_t g_svc_hist[SVC_HIST_N];
+static _Atomic uint64_t g_svc_seq;
+static uint64_t svc_hist_pre(int num, uint64_t *regs) {
+    uint64_t a = num == 0x1a ? regs[1] : (num == 0x1b || num == 0x1c || num == 0x34) ? regs[0] : 0;
+    uint32_t w = 0; vm_size_t g = 0;
+    if (!a || vm_read_overwrite(mach_task_self(), a, 4, (vm_address_t)&w, &g) || g != 4) return ~0ull;
+    return w;
+}
+void dm_svc_history_dump(void) {
+    static uint64_t dumped; uint64_t total = atomic_load(&g_svc_seq);
+    if (total == dumped) return;   // the DT_INIT watchdog dumps every 30 s; the history only repeats itself until an SVC lands
+    dumped = total;
+    uint64_t from = total > 256 ? total - 256 : 0;
+    fprintf(stderr, "[dm] svc history: %llu issued, last %llu (seq svc thr x0 x1 x2 x3 callsite pre-word -> result):\n",
+            (unsigned long long)total, (unsigned long long)(total - from));
+    for (uint64_t s = from; s < total; s++) {
+        svc_hist_t *e = &g_svc_hist[s % SVC_HIST_N];
+        if (atomic_load(&e->seq) != s + 1) { fprintf(stderr, "[dm]   #%llu (overwritten)\n", (unsigned long long)s); continue; }
+        module_t *m = module_of((void *)e->orig);
+        char pre[24] = ""; if (e->pre != ~0ull) snprintf(pre, sizeof pre, " pre=%#llx", (unsigned long long)e->pre);
+        fprintf(stderr, "[dm]   #%llu svc %#x thr %#x x0=%#llx x1=%#llx x2=%#llx x3=%#llx %s+%#llx%s -> %s%#llx\n",
+                (unsigned long long)s, e->num, e->thr,
+                (unsigned long long)e->x[0], (unsigned long long)e->x[1], (unsigned long long)e->x[2], (unsigned long long)e->x[3],
+                m ? m->name : "?", m ? e->orig - (uint64_t)m->base : e->orig, pre,
+                atomic_load(&e->done) ? "" : "still in svc, result pending ", (unsigned long long)e->res);
+    }
+}
+static uint64_t svc_dispatch_inner(int num, uint64_t *regs, uint64_t orig_addr);
 uint64_t svc_dispatch(int num, uint64_t *regs, uint64_t orig_addr) {
+    uint64_t s = atomic_fetch_add(&g_svc_seq, 1);
+    svc_hist_t *e = &g_svc_hist[s % SVC_HIST_N];
+    e->num = num; e->thr = thr_cur_handle(); e->orig = orig_addr; e->pre = svc_hist_pre(num, regs); e->res = 0;
+    for (int i = 0; i < 4; i++) e->x[i] = regs[i];
+    atomic_store(&e->done, 0); atomic_store(&e->seq, s + 1);
+    uint64_t r = svc_dispatch_inner(num, regs, orig_addr);
+    e->res = regs[0]; atomic_store(&e->done, 1);
+    return r;
+}
+static uint64_t svc_dispatch_inner(int num, uint64_t *regs, uint64_t orig_addr) {
     { void hlecount_svc(int); hlecount_svc(num); }   // DM_HLECOUNT: svc counts by number
     mem_init();
     if (svc_thread(num, regs)) return regs[0];
@@ -1738,7 +1846,18 @@ uint64_t svc_dispatch(int num, uint64_t *regs, uint64_t orig_addr) {
     // std::mt19937_64 identically on every draw, so virtmemFindAslr drew the same address forever (Pokémon Compass on Violet)
     case 0x1E: { guest_clock_read_wait(); regs[0] = guest_ticks(); return 0; }
     case 0x27: {  // OutputDebugString(str, len)
-        if (g_flag.dbg) fprintf(stderr, "[guest] %.*s\n", (int)regs[1], (char *)regs[0]);
+        // The first few are always logged, DM_DBG or not: an SDK diag/assert path prints its message this way before it aborts, and when that path
+        // re-enters the allocator the message is the one line that names the failure (Guilty Gear Strive run #24: ~27k identical 91-char messages
+        // inside a recursive AllocateMemoryPage failure, all suppressed, then a stack overflow). Bounded (16 lines, 240 chars, read safely) so a
+        // chatty game cannot flood the log; DM_DBG still prints every one.
+        static _Atomic int ndbg;
+        if (g_flag.dbg || atomic_fetch_add(&ndbg, 1) < 16) {
+            char buf[241]; uint64_t len = regs[1] < sizeof buf - 1 ? regs[1] : sizeof buf - 1; vm_size_t got = 0;
+            if (len && vm_read_overwrite(mach_task_self(), (vm_address_t)regs[0], (vm_size_t)len, (vm_address_t)buf, &got) == KERN_SUCCESS && got == len) {
+                buf[len] = 0; for (uint64_t i = 0; i < len; i++) if (buf[i] == '\n' || buf[i] == '\r') buf[i] = ' ';
+                fprintf(stderr, "[guest] %s\n", buf);
+            }
+        }
         regs[0] = 0; return 0;
     }
     case 0x29: {  // GetInfo(out*, id, handle, subid) → x1 = value

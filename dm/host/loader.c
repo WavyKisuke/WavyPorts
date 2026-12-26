@@ -9,6 +9,8 @@
 #include <unistd.h>
 #include <limits.h>
 #include <dlfcn.h>
+#include <stdatomic.h>
+#include <time.h>
 #include "hle.h"
 #include "../gfx/nvn/nvn_fstep.h"   // the state page's target and tick unit (FSTEP_UNIT_OFF, nvn_fstep_target_put)
 #if TARGET_OS_IPHONE
@@ -106,6 +108,20 @@ static const Elf64_Sym *module_find_sym(module_t *m, const char *name) {
 void *module_sym(module_t *m, const char *name) {
     const Elf64_Sym *s = module_find_sym(m, name);
     return s ? m->base + s->st_value : NULL;
+}
+// Reverse symbolication for hang dumps: the nearest defined symbol at or below a module offset, so a backtrace frame names the function
+// (Guilty Gear Strive's DT_INIT wait: sdk+0x55f124, which the offsets alone could not tell from __cxa_guard_acquire or a plain
+// WaitConditionVariable). Linear over the dynamic symbol table; dumps are rare and the tables are a few tens of thousands of entries.
+const char *dm_module_nearest_sym(module_t *m, uint64_t off, uint64_t *sym_off) {
+    const char *best = NULL; uint64_t best_off = 0;
+    if (!m || !m->symtab || !m->strtab) return NULL;
+    for (unsigned i = 1; i < m->nsym; i++) {
+        const Elf64_Sym *s = &m->symtab[i];
+        if (!s->st_shndx || !s->st_name || s->st_value > off) continue;
+        if (!best || s->st_value > best_off) { best = m->strtab + s->st_name; best_off = s->st_value; }
+    }
+    if (best && sym_off) *sym_off = best_off;
+    return best;
 }
 static const Elf64_Sym *module_find_export(module_t *m, const char *name) {
     const Elf64_Sym *s = module_find_sym(m, name);
@@ -866,7 +882,7 @@ static void preload_nros(const char *dir, FILE *f) {
         g_nmod++;
     }
     fclose(f);
-    LOG("NRO: %d modules mapped (%s), loaded when the game asks; initialized data %.1f MB, snapshotted on first load", g_nmod - n0, path, data / 1048576.0);
+    LOG("NRO: %d modules mapped, %d refused (legacy refused rows in nro.tsv, not loaded) (%s), loaded when the game asks; initialized data %.1f MB, snapshotted on first load", g_nmod - n0, g_nrefused, path, data / 1048576.0);
 }
 
 module_t *nro_find(const uint8_t sha256[32]) {
@@ -1323,17 +1339,67 @@ void load_modules(const char *dir, const char **names, int n) {
                              tm / 1e6, tp / 1e6, tg / 1e6, tr / 1e6, (now_ns() - t0) / 1e6);
 }
 
+// DT_INIT progress: a module's _init runs its whole init_array (Guilty Gear Strive main: 783 constructors) with nothing logged in between, so a
+// constructor that waits (on a stubbed import, a lock, a service) is a black screen and a log that just stops. A watchdog thread logs
+// that the module is still initializing and dumps the guest threads (svc_thread_dump: pc/backtrace per thread, which names the
+// constructor offset) first after DM_DT_INIT_WATCH seconds (default 5; 0 = off), then every 30 s. The dump suspends the other guest
+// threads briefly, as the crash watchdog's does; it never kills the process.
+typedef struct { module_t *m; _Atomic int done; uint64_t t0; int first; } dt_init_watch;
+static void *dt_init_watch_main(void *arg) {
+    dt_init_watch *w = arg;
+    int next = w->first, dumped_entries = 0;
+    while (!atomic_load(&w->done)) {
+        struct timespec ts = {0, 200000000}; nanosleep(&ts, NULL);   // poll: joining must not wait out a whole interval after a fast init
+        if (atomic_load(&w->done)) break;
+        double el = (now_ns() - w->t0) / 1e9;
+        if (el >= next) {
+            LOG("[RED] %s: still in DT_INIT after %.0f s (init_array %llu entries): a global constructor has not returned; guest threads:", w->m->name, el, w->m->init_arraysz / 8);
+            void svc_thread_dump(void); svc_thread_dump();
+            if (!dumped_entries++ && w->m->init_array) {
+                // The entry offsets, once: the backtrace's constructor frame (Guilty Gear Strive main+0x80b0a8) then matches the
+                // nearest entry at or below it, naming which of the 783 constructors waits and how far through the array
+                // the boot got -- the _init loop itself logs nothing between entries.
+                uint64_t n = w->m->init_arraysz / 8; const uint64_t *ia = (const uint64_t *)(w->m->base + w->m->init_array);
+                for (uint64_t i = 0; i < n; i += 8) {
+                    char line[256]; int p = snprintf(line, sizeof line, "[dm] %s init_array[%llu..]:", w->m->name, (unsigned long long)i);
+                    for (uint64_t k = i; k < n && k < i + 8; k++) {
+                        uint64_t off = ia[k] - (uint64_t)w->m->base;
+                        p += snprintf(line + p, sizeof line - p, " %#llx", (unsigned long long)(off < w->m->size ? off : ia[k]));
+                    }
+                    fprintf(stderr, "%s\n", line);
+                }
+            }
+            next = (int)el + 30;
+        }
+    }
+    return NULL;
+}
+void dm_run_dt_init(module_t *m) {
+    if (!m->init) return;
+    LOG("%s: DT_INIT +%#llx (init_array %llu entries)", m->name, m->init, m->init_arraysz / 8);
+    const char *e = getenv("DM_DT_INIT_WATCH");
+    int first = e ? atoi(e) : 5;
+    dt_init_watch w = {m, 0, now_ns(), first};
+    pthread_t th; int watching = first > 0 && !pthread_create(&th, NULL, dt_init_watch_main, &w);
+    ((void (*)(void))(m->base + m->init))();
+    atomic_store(&w.done, 1);
+    if (watching) pthread_join(th, NULL);
+    LOG("%s: DT_INIT done in %.1f ms", m->name, (now_ns() - w.t0) / 1e6);
+}
+
 // Plays the role of rtld's InitModules (rtld+0x830): call each module's DT_INIT. The order is reverse of the load list:
 // modules later in the list are the ones the earlier ones depend on, so the sdk module's DT_INIT, which constructs the
 // libc++ globals (std::cout and friends), runs before main's static initializers, which already write to them. Forward
 // order crashed Little Busters! Converted Edition at its first log line (std::ostream::write on an unconstructed cout).
+// Guilty Gear Strive hangs in main's DT_INIT either way (run #22: sdk and subsdk0 initialized first, a constructor
+// still parks in a condition-variable wait), so what it waits for is not the sdk module's own initialization; the
+// DT_INIT watchdog above and the SVC history (hle_svc.c) are there to name it.
 // The timing is decided by nn::init::Start: after nninitStartup and _init_libc2, before nnMain (the 4th argument callback of Start).
 void run_module_inits(void) {
     for (int i = g_nmod - 1; i >= 0; i--) {
         module_t *m = &g_mod[i];
         if (!m->init || m->nro) continue;   // an NRO's init runs when the game loads it (hle_ro.c)
-        LOG("%s: DT_INIT +%#llx (init_array %llu entries)", m->name, m->init, m->init_arraysz / 8);
-        ((void (*)(void))(m->base + m->init))();
+        dm_run_dt_init(m);
         dm_exl_sync_all();   // flush any persistent MapProcessMemory views before earlier modules' (e.g. main's) DT_INIT runs
     }
 }

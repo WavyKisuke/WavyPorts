@@ -29,6 +29,9 @@
 // 14 IsInternallyThreadSafe (1), 20 GetAllocationSize (stores a 32-bit size), 21 the TLS cache setup, 22 Trim (main+0x329a408). Its object is in the bss and its constructor is inlined into
 // the GMalloc setup, which the cut skips (the game's patches.py). It has no Binned3 name to find, so it keeps a row of fixed addresses, which runs only on the main build it was found in (AGENTS.md)
 #include "hle.h"
+#ifndef DM_GAME_UE_MALLOC_CUT
+#define DM_GAME_UE_MALLOC_CUT 0   // synthetic test profiles without the generated header row
+#endif
 #include <malloc/malloc.h>
 #include <mach/mach.h>
 #include <pthread.h>
@@ -188,6 +191,7 @@ static const char *g_what;
 
 // Observation gate OBS_UE_MALLOC, on the cut constructor call: the object in the register the gate number's upper bits name (x0), before anything calls it
 static void obj_made(uint64_t *regs, int param) {
+    if (!regs[param]) { LOG("[RED] %s: FMallocBinned3 gate with a null object (x%d)", g_what, param); return; }
     *(void **)(uintptr_t)regs[param] = g_vtable.slots;
     static int once; if (!once++) LOG("%s: Unreal's allocator (FMallocBinned3 at %#llx) runs on a host malloc zone", g_what, (unsigned long long)regs[param]);
 }
@@ -236,11 +240,20 @@ void dm_ue_malloc_install(void) {
             gate_obs_set(OBS_UE_MALLOC, obj_made);
             return;
         }
-        for (int k = 0; k < (int)(sizeof k_ue / sizeof k_ue[0]); k++) if (!strcmp(m->build_id, k_ue[k].build)) {
+        int fixed = 0;
+        for (int k = 0; k < (int)(sizeof k_ue / sizeof k_ue[0]); k++) if (!strcmp(m->build_id, k_ue[k].build)) { fixed = 1;
             if (*(uint32_t *)(b + k_ue[k].cut) != (k_ue[k].cut_insn ? k_ue[k].cut_insn : 0xd503201f)) { LOG("[RED] %s: main is rewritten without the allocator cut (its patches.py): Unreal's own allocator runs", k_ue[k].what); return; }
             fill(b + k_ue[k].vtable, k_ue[k].layout, k_ue[k].what);
             *(void **)(b + k_ue[k].obj) = g_vtable.slots;
             LOG("%s: Unreal's allocator (main+%#llx) runs on a host malloc zone", k_ue[k].what, (unsigned long long)k_ue[k].obj);
         }
+#if DM_GAME_UE_MALLOC_CUT
+        // The profile opted in (game.tsv ue_malloc_cut, Guilty Gear Strive): the rewriter must have found the chain, so a main
+        // rewritten without it (and with no fixed-address row above) is a red line here too, not a silent fall back to
+        // Unreal's own allocator on cut code.
+        if (!fixed) LOG("[RED] %s: ue_malloc_cut is on but main was rewritten without UE_MALLOC_VT/SLOT: Unreal's own FMallocBinned3 runs", DM_GAME_NAME);
+#else
+        (void)fixed;
+#endif
     }
 }

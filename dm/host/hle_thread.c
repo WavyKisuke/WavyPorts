@@ -809,11 +809,16 @@ static void thr_bt(thr_t *t) {
                 stk[r], stk[r + 1], stk[r + 2], stk[r + 3], stk[r + 4], stk[r + 5], stk[r + 6], stk[r + 7]);
     }
     char line[1024]; int p = snprintf(line, sizeof line, "[dm]   %#x backtrace:", t->handle), nf = 0;
+    uint64_t frames[20]; module_t *fmod[20];
     for (int k = 0; k < nlr && nf < 20 && p < (int)sizeof line - 40; k++) {
         module_t *m = module_of((void *)lrs[k]);
-        if (m) { p += snprintf(line + p, sizeof line - p, " %s+%#llx", m->name, lrs[k] - (uint64_t)m->base); nf++; }
+        if (m) { p += snprintf(line + p, sizeof line - p, " %s+%#llx", m->name, lrs[k] - (uint64_t)m->base); frames[nf] = lrs[k] - (uint64_t)m->base; fmod[nf] = m; nf++; }
     }
     fprintf(stderr, "%s\n", line);
+    // The same frames named by their nearest defined symbol (loader.c dm_module_nearest_sym): offsets alone cannot tell a
+    // __cxa_guard_acquire wait from a plain WaitConditionVariable (Guilty Gear Strive's DT_INIT hang, sdk+0x55f124)
+    for (int k = 0; k < nf; k++) { uint64_t so = 0; const char *sn = dm_module_nearest_sym(fmod[k], frames[k], &so);
+        if (sn) fprintf(stderr, "[dm]   %#x   %s+%#llx = %s+%#llx\n", t->handle, fmod[k]->name, (unsigned long long)frames[k], sn, (unsigned long long)(frames[k] - so)); }
 }
 void svc_thread_dump(void) {
     static const char *kinds[] = {"running/not waiting", "mutex", "condvar", "address", "sync object"};
@@ -860,6 +865,7 @@ void svc_thread_dump(void) {
                 fprintf(stderr, "%s\n", sl); } }
         thr_bt(t);
     }
+    { void dm_svc_history_dump(void); dm_svc_history_dump(); }   // hle_svc.c: the last SVCs issued, with results (a boot hang's whole SVC trace)
     // Threads created by the host itself (graphics present, audio, movie decoding, etc.): not in the guest thread table, enumerated as mach threads, the first 12 frames symbolized with dladdr
     thread_act_array_t ths; mach_msg_type_number_t nth = 0;
     if (task_threads(mach_task_self(), &ths, &nth) == KERN_SUCCESS) {
