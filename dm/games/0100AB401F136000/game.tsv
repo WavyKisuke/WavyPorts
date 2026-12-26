@@ -23,8 +23,21 @@ romfs_marker	RED/Content/Paks/pakchunk0-Switch.pak
 zip_store	.nro:.pak:.ttf:.metallib
 
 # ---- Memory ----
-# Keep the profile's 128 MB heap and 256 MB stack, but use an iOS-safe 4.375 GB alias region.
-# iOS may expand this to 16 GB when its increased-memory entitlement is available; Mac builds can set DM_ALIAS_SIZE=64G.
+# Keep the profile's 128 MB heap and 256 MB stack, but use an iOS-safe 4.375 GB alias region (the imported
+# survey profile carried the Mac bring-up layout, a 64 GB alias region, which died reserving 64.62 GiB on an
+# iPhone 12 Pro Max). iOS may expand this to 16 GB when its increased-memory entitlement is available; Mac
+# builds can set DM_ALIAS_SIZE=64G. No -SwitchVirtualAddressSpaceSize= game_args: this nninitStartup reserves
+# the engine region only when the argument is absent (the Pikmin 4 trap), so capping by argument left the
+# region base 0 and main's static constructors parked in a condvar wait (run #23, init_array[13]). The
+# rewriter's generic engine-region gate (ue_region.py) caps the 62 GB request and the stored size together;
+# region_cap is the fallback at the SDK gate if that chain does not hold on this build: it shrinks the
+# AllocateAddressRegion request to the alias room and tells the engine the true size (hle_svc.c region_ask).
+region_cap	1
+# FMallocBinned3 host-allocator cut: the rewriter finds the constructor by the engine's own Binned3
+# name/getter/vtable chain (dm/tools/ue_malloc.py, no fixed addresses, as for every Unreal main) and the host
+# installs its malloc-zone vtable (hle_uemalloc.c). Opting in makes a broken chain fail the rewrite instead
+# of shipping an IPA whose allocator recurses past the capped region (run #24).
+ue_malloc_cut	1
 mem_reserve	0x140000000
 mem_alias	0x118000000
 mem_stack	0x10000000
