@@ -107,7 +107,11 @@ def find_decoder(mods):
             create = func_next(starts, src[0], m.text_end); destroy = func_next(starts, create, m.text_end)
             if func_next(starts, destroy, m.text_end) != src[1]: die(f'oodle_emu: not two functions between the streaming decoder\'s ends in {m.name}')
             return m, 'OodleLZDecoder_DecodeSome', src[1], (src[0], create, destroy, src[1])
-    die('oodle_emu: no LZ5_decompress_safe export and no "OodleLZ_Decompress" name in any module (' + '; '.join(seen) + ')')
+    # The Mac host's exact no-decoder wording (hle_oodle.c lzd_find): shader_split.py's oodle_supposed reads
+    # 'no streaming decoder to find' as "this game has no decoder", so a blind Oodle-table candidate in a
+    # zstd/Zlib pak (Guilty Gear Strive's particle .uassets) is no table, not an unreadable file
+    die('DM_OODLE_JOB: main has no "OodleLZ_Decompress" name and no streaming decoder to find '
+        '(no LZ5_decompress_safe export either; ' + '; '.join(seen) + ')')
 
 
 class Decoder:
