@@ -12,7 +12,7 @@
 # Environment IOSOUT=dir: the same MSL also goes through dm/ios/tools/ios_metal.compile to produce an iphoneos metallib + reflection (chain_metal records the iOS compile convention)
 # Final summary: success / failure counts and the distribution of reasons; distribution of driver segment read offsets (those outside the range the replay layer can fill are listed separately);
 # a [RED] line per shader that built but lost something (shader_regressions.report_losses), which does not change the exit status
-import atexit, errno, inspect, multiprocessing, os, re, sys, json, mmap, struct, hashlib, shutil, subprocess, tempfile, time, collections, threading, concurrent.futures as cf
+import atexit, errno, inspect, multiprocessing, os, re, sys, json, mmap, struct, hashlib, shutil, subprocess, tempfile, time, collections, threading, concurrent.futures as cf, concurrent.futures.process   # .process named in the BrokenProcessPool handler below: with DMSH_PROCS=0 no pool is made, so nothing else imports the submodule and evaluating the except clause would mask the real error with AttributeError
 import dmsh_geometry, dmsh_tess, dmsh_atomic, dmsh_wide, dmsh_meshstage, dmsh_rewrite, dmsh_reflect, dmsh_entry, dmsh_rt, dmsh_rt_build, dmsh_rt_compile, dmsh_metalwa, dmsh_abi as abi   # abi: the driver segment layout and the binding kinds the host shares (dm/gfx/nvn/dmsh_abi.h)
 DM_ROOT = os.environ.get('DM_ROOT') or os.path.expanduser('~/dm-work')   # Workspace root (game files, build outputs and run artifacts are all under it)
 HOME = os.path.expanduser('~')
@@ -103,7 +103,7 @@ class SourceOutputs:
 def record_index(path):   # → (an open descriptor, {a record's key: its bytes' (start, end)}): shader_split.py writes each record's key at +0x08, its bytes from its marker to the next one
     # Scanned through a read-only mapping that is closed again, so no package stays in this process. Pokopia's ps_rdb.bin (4.25 GB) read and cut into its 105,118
     # records left the process at 8.7 GB, and each fork (every spirv-cross and Metal compile) then took 75 ms instead of 3 with the GIL held: one shader worker at a time (GitHub issue #1036)
-    fd = os.open(path, os.O_RDONLY); n = os.fstat(fd).st_size
+    fd = os.open(path, os.O_RDONLY | getattr(os, 'O_BINARY', 0)); n = os.fstat(fd).st_size   # O_BINARY: Windows Python opens text mode otherwise, and rec_of's os.pread then returns CRLF-translated bytes truncated at the first Ctrl-Z, so every record reads short and job_for finds no control magic
     if not n: return fd, {}
     with mmap.mmap(fd, n, access=mmap.ACCESS_READ) as m:
         offs = [x.start() for x in re.finditer(b'BTCDBTCD', m)] + [n]
@@ -579,6 +579,7 @@ def unity_acescc_lut(code):
 
 def job_for(key, name, rec, w):
     ci = rec.find(bytes.fromhex('34127698'), 0x38); code = rec[0x38:ci]; stage = name[:2]
+    if ci < 0 or (not dmsh_ampere.is_nvn2(rec[ci:]) and len(rec) < ci + 0x708): sys.exit(f'[RED] {key}: record in {name} is {len(rec)} bytes with no whole control section (magic at {ci:#x}): the package is truncated, or it was read in text mode on Windows (record_index opens O_BINARY); split the shaders again')
     # Short NVN2 graphics control sections have no optional stage byte.
     if dmsh_ampere.is_nvn2(rec[ci:]) and len(rec) > ci + 0x56 and rec[ci + 0x56] == 8:
         raise ValueError(f'{key}: stage8 RT record reached the ordinary shader path; correct its shader_map stage')
