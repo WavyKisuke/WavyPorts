@@ -21,3 +21,10 @@ dm/games/*/cb_extent.tsv
 /coverage.json
 # Switch keys: never commit
 *.keys
+
+# Windows/Linux port (win/): machine-local toolchain and extracted SDK
+win/toolchain.json
+win/sdk/out/
+win/build/
+win/sdk/extract.log
+win/gui_settings.json
