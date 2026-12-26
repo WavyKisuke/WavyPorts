@@ -162,6 +162,28 @@ class Shim(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(r.stdout.strip(), 'absent')
 
+    def test_pread_shim_where_missing(self):
+        # Windows Python has no os.pread/os.pwrite; dmsh_build.py rec_of reads every shader record with os.pread.
+        # Simulate by deleting both before the shim loads, then read/write at offsets from threads sharing one fd.
+        code = ('import os\n'
+                'for n in ("pread", "pwrite"):\n'
+                '    if hasattr(os, n): delattr(os, n)\n'
+                'import importlib.util, tempfile, threading\n'
+                '_s = importlib.util.spec_from_file_location("nxw_shim", os.environ["NXW_SHIM_PATH"]); _s.loader.exec_module(importlib.util.module_from_spec(_s))\n'
+                'fd, path = tempfile.mkstemp(); os.write(fd, b"0123456789abcdef")\n'
+                'out = {}\n'
+                'def rd(k, off, n): out[k] = os.pread(fd, n, off)\n'
+                'ts = [threading.Thread(target=rd, args=(i, i * 4, 4)) for i in range(4)]\n'
+                '[t.start() for t in ts]; [t.join() for t in ts]\n'
+                'assert out == {0: b"0123", 1: b"4567", 2: b"89ab", 3: b"cdef"}, out\n'
+                'assert os.pread(fd, 99, 14) == b"ef"\n'
+                'assert os.pwrite(fd, b"XY", 2) == 2 and os.pread(fd, 6, 0) == b"01XY45"\n'
+                'os.close(fd); os.unlink(path); print("pread ok")\n')
+        env = dict(os.environ, PYTHONPATH=str(WIN / 'pyshim'), NXW_LINUX='1', NXW_SHIM_PATH=str(WIN / 'pyshim' / 'sitecustomize.py'))
+        r = subprocess.run([sys.executable, '-c', code], capture_output=True, text=True, env=env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn('pread ok', r.stdout)
+
     @unittest.skipUnless(os.name == 'nt', 'the shim is active on Windows only')
     def test_xlate_and_build_ipa_mapping(self):
         r = self.run_mapped('import sitecustomize, subprocess\n'
