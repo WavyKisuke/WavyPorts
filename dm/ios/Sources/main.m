@@ -1,5 +1,5 @@
 // iOS App entry: set the environment (game files, saves, shader libraries), write the host log to Documents/log.txt, create the window (front_ios.m), then run the host's dm_main on a big-stack thread.
-// The game files (RomFS) ship inside the App at <App>/romfs; Documents/romfs.img (one image, scripts/push_romfs.sh; its name in any letter case) or a Documents/romfs folder is also accepted (lets you swap them without reinstalling). The DLC folder aoc/ likewise: Documents/aoc, else <App>/aoc.
+// The game files (RomFS) ship inside the App at <App>/romfs; a RomFS image in Documents (romfs.img in any letter case, scripts/push_romfs.sh, or a separate-copy build's <Game>-RomFS.img under any .img name, also one folder deep) or a Documents/romfs folder is also accepted (lets you swap them without reinstalling). The DLC folder aoc/ likewise: Documents/aoc, else <App>/aoc.
 #import <UIKit/UIKit.h>
 #import <Metal/Metal.h>
 #include <pthread.h>
@@ -37,23 +37,36 @@ static int romfs_image_complete(NSString *path) {
     }
     romfs_image_close(m); return 1;
 }
-// A build made with DM_COPY_ROMFS=NO carries <App>/romfs.id (dm/host/romfs_identity.h): only a Documents/romfs.img with that identity is used. No romfs.id (the default build): any complete image
+// A build made with DM_COPY_ROMFS=NO carries <App>/romfs.id (dm/host/romfs_identity.h): only a Documents image with that identity is used, whatever its name. No romfs.id (the default build): any complete image
 static int romfs_identity_accepts(NSString *img) {
     romfs_id want, got;
     int rc = romfs_id_check([NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:@"romfs.id"].fileSystemRepresentation, img.fileSystemRepresentation, &want, &got);
     if (rc != ROMFS_ID_OK && rc != ROMFS_ID_NONE) fprintf(stderr, "[RED] boot: Documents/%s is not the image this build needs (verdict %d); not used\n", img.lastPathComponent.UTF8String, rc);
     return rc == ROMFS_ID_OK || rc == ROMFS_ID_NONE;
 }
-// The images in Documents: romfs.img in any letter case, romfs.img itself first. The NSP script writes the image as RomFS.img (extract/<version>/RomFS.img) and the Mac's
-// file system ignores letter case, but iOS's does not: a copy made through Finder or the Files app keeps the source's name, which an exact lookup of romfs.img never finds
-static NSArray<NSString *> *romfs_document_images(NSString *doc) {
+// The images in Documents, in the order they are tried: romfs.img itself first, then its other letter cases, then any other .img name in
+// sorted order, then the same one folder deep. The NSP script writes the image as RomFS.img (extract/<version>/RomFS.img) and the Mac's
+// file system ignores letter case, but iOS's does not: a copy made through Finder or the Files app keeps the source's name, which an exact
+// lookup of romfs.img never finds. A separate-copy build ships "<Game>-RomFS.img" beside the IPA: copying it into Documents as-is (or into
+// a folder there) must work without a rename to romfs.img first; the identity check still decides which image this build accepts.
+static NSArray<NSString *> *romfs_images_in(NSString *dir) {
     NSMutableArray<NSString *> *imgs = [NSMutableArray array];
-    for (NSString *n in [NSFileManager.defaultManager contentsOfDirectoryAtPath:doc error:nil])
-        if ([n caseInsensitiveCompare:@"romfs.img"] == NSOrderedSame) [imgs addObject:[doc stringByAppendingPathComponent:n]];
+    for (NSString *n in [[NSFileManager.defaultManager contentsOfDirectoryAtPath:dir error:nil] sortedArrayUsingSelector:@selector(compare:)])
+        if ([n.pathExtension.lowercaseString isEqualToString:@"img"] && ![n hasPrefix:@"."]) [imgs addObject:[dir stringByAppendingPathComponent:n]];
     [imgs sortUsingComparator:^NSComparisonResult(NSString *a, NSString *b) {
-        BOOL ea = [a.lastPathComponent isEqualToString:@"romfs.img"], eb = [b.lastPathComponent isEqualToString:@"romfs.img"];
-        return ea != eb ? (ea ? NSOrderedAscending : NSOrderedDescending) : [a compare:b];
+        int ra = [a.lastPathComponent isEqualToString:@"romfs.img"] ? 0 : [a.lastPathComponent caseInsensitiveCompare:@"romfs.img"] == NSOrderedSame ? 1 : 2;
+        int rb = [b.lastPathComponent isEqualToString:@"romfs.img"] ? 0 : [b.lastPathComponent caseInsensitiveCompare:@"romfs.img"] == NSOrderedSame ? 1 : 2;
+        return ra != rb ? (ra < rb ? NSOrderedAscending : NSOrderedDescending) : [a compare:b];
     }];
+    return imgs;
+}
+static NSArray<NSString *> *romfs_document_images(NSString *doc) {
+    NSMutableArray<NSString *> *imgs = [romfs_images_in(doc) mutableCopy];
+    NSFileManager *fm = NSFileManager.defaultManager;
+    for (NSString *n in [[fm contentsOfDirectoryAtPath:doc error:nil] sortedArrayUsingSelector:@selector(compare:)]) {
+        BOOL isdir = NO; NSString *p = [doc stringByAppendingPathComponent:n];
+        if (![n hasPrefix:@"."] && [fm fileExistsAtPath:p isDirectory:&isdir] && isdir) [imgs addObjectsFromArray:romfs_images_in(p)];
+    }
     return imgs;
 }
 static NSString *romfs_locate(NSString *prog) {   // prog: a game of several programs, the running program's folder in the app (p<N>); nil otherwise
@@ -70,7 +83,7 @@ static NSString *romfs_locate(NSString *prog) {   // prog: a game of several pro
         // (Tears of the Kingdom: killed on a black screen), so it is moved aside at once and deleted in the background, leftovers of an interrupted delete included
         NSString *old = [doc stringByAppendingPathComponent:@"romfs"], *tmp = NSTemporaryDirectory();
         if ([fm fileExistsAtPath:old] && [fm moveItemAtPath:old toPath:[tmp stringByAppendingPathComponent:[@"romfs-old-" stringByAppendingString:NSUUID.UUID.UUIDString]] error:nil])
-            fprintf(stderr, "boot: Documents/romfs moved aside for deletion (Documents/%s replaces it)\n", img.lastPathComponent.UTF8String);
+            fprintf(stderr, "boot: Documents/romfs moved aside for deletion (%s replaces it)\n", img.fileSystemRepresentation);
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_BACKGROUND, 0), ^{
             NSFileManager *bfm = [NSFileManager new];
             for (NSString *n in [bfm contentsOfDirectoryAtPath:tmp error:nil]) if ([n hasPrefix:@"romfs-old-"]) [bfm removeItemAtPath:[tmp stringByAppendingPathComponent:n] error:nil];
@@ -194,7 +207,10 @@ static int boot_env(void) {
     NSString *res = NSBundle.mainBundle.resourcePath;
     for (NSString *d in @[@"save", @"temp"]) [fm createDirectoryAtPath:[doc stringByAppendingPathComponent:d] withIntermediateDirectories:YES attributes:nil error:nil];
     // Keep game files, scratch data and local save-backups out of device backups (Documents is backed up by default; a RomFS is many GB and APFS clones inside save-backups upload un-deduplicated). Live saves, logs and the pipeline list stay in the backup
-    for (NSString *d in [@[@"romfs", @"aoc", @"temp", @"save-backups"] arrayByAddingObjectsFromArray:[romfs_document_images(doc) valueForKey:@"lastPathComponent"]]) {
+    NSMutableArray<NSString *> *no_backup = [@[@"romfs", @"aoc", @"temp", @"save-backups"] mutableCopy];
+    for (NSString *img in romfs_document_images(doc))   // the image itself, or the folder holding it one level deep
+        if ([img hasPrefix:[doc stringByAppendingString:@"/"]]) [no_backup addObject:[[img substringFromIndex:doc.length + 1] componentsSeparatedByString:@"/"].firstObject];
+    for (NSString *d in no_backup) {
         NSURL *u = [NSURL fileURLWithPath:[doc stringByAppendingPathComponent:d]]; NSError *e = nil;
         if ([fm fileExistsAtPath:u.path] && ![u setResourceValue:@YES forKey:NSURLIsExcludedFromBackupKey error:&e]) fprintf(stderr, "boot: %s could not be excluded from backup: %s\n", d.UTF8String, e.localizedDescription.UTF8String);
     }
@@ -223,7 +239,7 @@ static int boot_env(void) {
     if (!getenv("DM_LANG") && [lang isKindOfClass:NSString.class] && lang.length) setenv("DM_LANG", lang.UTF8String, 0);
     fprintf(stderr, "boot: game language %s\n", getenv("DM_LANG") ?: "en-US");
     NSString *dm = program_env();
-    if (!dm) { romfs_identity_report(doc); fprintf(stderr, "boot: game files not found (Documents/romfs.img, Documents/romfs or <App>/romfs)\n"); dm_session_events_end_boot_failed(); return 0; }
+    if (!dm) { romfs_identity_report(doc); fprintf(stderr, "boot: game files not found (Documents/*.img, Documents/<folder>/*.img, Documents/romfs or <App>/romfs)\n"); dm_session_events_end_boot_failed(); return 0; }
     setenv("DM_SAVE", [doc stringByAppendingPathComponent:@"save"].fileSystemRepresentation, 0);
     setenv("DM_TEMP", [doc stringByAppendingPathComponent:@"temp"].fileSystemRepresentation, 0);
     setenv("DM_ALBUM_DIR", [doc stringByAppendingPathComponent:@"album"].fileSystemRepresentation, 0);   // local album screenshots (hle_album.c), visible in Files; created lazily on first save
