@@ -684,7 +684,7 @@ jobs:
 
           METAL_OUT="$TOOLS_DIR/metal-package"
           mkdir -p "$METAL_OUT"
-          7z x "$METAL_INSTALLER" "-o$METAL_OUT" -y
+          7z x "$METAL_INSTALLER" "-o$METAL_OUT" -y && chmod -R +x "$METAL_OUT"
 
           METAL_EXE=$(find "$METAL_OUT" -type f -name "metal.exe" -print -quit)
           METALLIB_EXE=$(find "$METAL_OUT" -type f -name "metallib.exe" -print -quit)
@@ -1672,7 +1672,7 @@ jobs:
 
           METAL_OUT="$TOOLS_DIR/metal-package"
           mkdir -p "$METAL_OUT"
-          7z x "$METAL_INSTALLER" "-o$METAL_OUT" -y
+          7z x "$METAL_INSTALLER" "-o$METAL_OUT" -y && chmod -R +x "$METAL_OUT"
 
           METAL_EXE=$(find "$METAL_OUT" -type f -name "metal.exe" -print -quit)
           METALLIB_EXE=$(find "$METAL_OUT" -type f -name "metallib.exe" -print -quit)
