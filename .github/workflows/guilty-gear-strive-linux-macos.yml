@@ -154,6 +154,15 @@ jobs:
             --out "$RUNNER_TEMP/output/Guilty-Gear-Strive-USA.ipa" \
             --progress lines
 
+      - name: Save compiled shader cache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ${{ runner.temp }}/*_build/shader/cache
+            ${{ runner.temp }}/*_build/shader/ios
+          key: shader-macOS-0100AB401F136000-v524288-${{ hashFiles('dm/gfx/tools/dmsh_*.py', 'dm/gfx/tools/dmsh_chain.lock', 'dm/gfx/tools/own_compilers.py', 'dm/gfx/tools/shader_split.py', 'dm/gfx/tools/tool_lock.py', 'dm/gfx/tools/dmsh_xlate/Program.cs', 'dm/ios/tools/ios_metal.py', 'dm/gfx/nvn/dmsh_chain.h', 'win/merge_shader_shards.py') }}-${{ github.run_id }}
+
       - name: Collect shader diagnostics
         if: always()
         run: |
