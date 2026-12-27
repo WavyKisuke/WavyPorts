@@ -1,6 +1,12 @@
 name: Naruto Ultimate Ninja Storm Connections - Updated IPA + RomFS IMG
 on:
   workflow_dispatch:
+    inputs:
+      bc_mode:
+        description: "A14-A16 BC textures: exact RGBA8 (default, pixel-exact) or ASTC 4x4 (same size/mips, less memory)"
+        type: choice
+        options: [exact, astc]
+        default: exact
 permissions:
   contents: read
 concurrency:
@@ -15,8 +21,10 @@ jobs:
       GOOGLE_DRIVE_FOLDER_ID: "1MW2bFVdxf0IGrzWESEWr5JzW-M_KUCY4"
       NARUTO_UPDATE_DRIVE_FOLDER_ID: "11G3VO2f9zF4atuGy0SEemWh40wT-AZa9"
       PYTHONUNBUFFERED: "1"
-      DM_NO_BC_ASTC: "0"
-      DM_NO_BC_CPU: "bc1-3"
+      # Runtime tier detection: A14-A16 (no BC) use the env-file fallback below;
+      # A17 Pro+ (Apple9+, BC) keep native BC. DM_GL_BC_FALLBACK=always forces fallback.
+      DM_GL_BC_FALLBACK: "auto"
+      J: "3"
       DM_NVN_BC_ALIAS: "1"
       DMSH_TARGETS: "ios"
       DM_NVN_GL_CAPTURE: "1"
@@ -29,8 +37,14 @@ jobs:
         run: |
           set -euo pipefail
           df -h /
-          sudo rm -rf "$HOME/Library/Developer/Xcode/DerivedData" "$HOME/Library/Developer/Xcode/Archives" "$HOME/Library/Developer/Xcode/iOS DeviceSupport" "$HOME/Library/Developer/Xcode/DocumentationCache" "$HOME/Library/Developer/CoreSimulator/Devices" "$HOME/Library/Caches/org.swift.swiftpm" "$HOME/Library/Caches/Homebrew" "$HOME/Library/Caches/pip" "/Library/Developer/CoreSimulator/Profiles/Runtimes" "/Library/Developer/CoreSimulator/Caches"
-          xcrun simctl delete unavailable 2>/dev/null || true
+          ACTIVE="$(cd "$(xcode-select -p)" && pwd -P)"
+          shopt -s nullglob
+          for APP in /Applications/Xcode*.app; do
+            [ -d "$APP/Contents/Developer" ] || continue
+            [ "$(cd "$APP/Contents/Developer" && pwd -P)" != "$ACTIVE" ] && sudo rm -rf "$APP"
+          done
+          shopt -u nullglob
+          sudo rm -rf "$HOME/Library/Developer/Xcode/DerivedData" "$HOME/Library/Developer/Xcode/Archives" "$HOME/Library/Developer/Xcode/iOS DeviceSupport" "$HOME/Library/Developer/Xcode/DocumentationCache" "$HOME/Library/Developer/CoreSimulator" "$HOME/Library/Caches/org.swift.swiftpm" "$HOME/Library/Caches/Homebrew" "$HOME/Library/Caches/pip" "/Library/Developer/CoreSimulator" "/usr/local/lib/android" "$HOME/Library/Android" "$HOME/.android" "$HOME/.dotnet" "$HOME/.nuget" "$HOME/.gradle" "$HOME/.m2" "/usr/local/share/dotnet" "/opt/hostedtoolcache"
           brew cleanup -s 2>/dev/null || true
           df -h /
       - name: Check Xcode and iOS Metal
@@ -77,9 +91,32 @@ jobs:
         run: |
           set -euo pipefail
           "$PYTHON_BIN" scripts/stage_naruto_drive_inputs.py
-      - name: Write A14 no-BC runtime settings
+      - name: Write A14-A16 no-BC runtime settings
+        env:
+          BC_MODE: ${{ inputs.bc_mode }}
         run: |
-          printf '%s\n' 'DM_NO_BC_ASTC=0' 'DM_NO_BC_CPU=bc1-3' 'DM_NVN_BC_ALIAS=1' > "$RUNNER_TEMP/naruto-env.txt"
+          set -euo pipefail
+          # Only read on GPUs without BC (A14-A16); A17 Pro+ keeps native BC.
+          # exact = pixel-exact RGBA8 decode (default); astc = ASTC 4x4, same
+          # dimensions/mips at a quarter of RGBA8 memory, near-lossless re-encode.
+          if [ "$BC_MODE" = "astc" ]; then
+            printf '%s\n' 'DM_NO_BC_ASTC=all' 'DM_NVN_BC_ALIAS=1' 'DM_GL_BC_FALLBACK=auto' > "$RUNNER_TEMP/naruto-env.txt"
+          else
+            printf '%s\n' 'DM_NO_BC_ASTC=0' 'DM_NO_BC_CPU=bc1-3' 'DM_NVN_BC_ALIAS=1' 'DM_GL_BC_FALLBACK=auto' > "$RUNNER_TEMP/naruto-env.txt"
+          fi
+          cat "$RUNNER_TEMP/naruto-env.txt"
+
+      - name: Restore compiled shader cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ${{ runner.temp }}/naruto-build/*_build/shader/cache
+            ${{ runner.temp }}/naruto-build/*_build/shader/ios
+          key: shader-macOS-01005A20190A6000-${{ hashFiles('dm/gfx/tools/dmsh_*.py', 'dm/gfx/tools/dmsh_chain.lock', 'dm/gfx/tools/own_compilers.py', 'dm/gfx/tools/shader_split.py', 'dm/gfx/tools/tool_lock.py', 'dm/gfx/tools/dmsh_xlate/Program.cs', 'dm/ios/tools/ios_metal.py', 'dm/gfx/nvn/dmsh_chain.h') }}
+          restore-keys: |
+            shader-macOS-01005A20190A6000-
+            shader-Windows-01005A20190A6000-
+            shader-Linux-01005A20190A6000-
       - name: Build iPhone IPA with RomFS kept separate
         id: build
         continue-on-error: true
@@ -95,6 +132,15 @@ jobs:
             --romfs separate --keep-extracted --env-file "$RUNNER_TEMP/naruto-env.txt" \
             --out "$RUNNER_TEMP/naruto-output/Naruto-Ultimate-Ninja-Storm-Connections-updated-with-DLC.ipa" \
             --progress lines
+      - name: Save compiled shader cache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ${{ runner.temp }}/naruto-build/*_build/shader/cache
+            ${{ runner.temp }}/naruto-build/*_build/shader/ios
+          key: shader-macOS-01005A20190A6000-${{ hashFiles('dm/gfx/tools/dmsh_*.py', 'dm/gfx/tools/dmsh_chain.lock', 'dm/gfx/tools/own_compilers.py', 'dm/gfx/tools/shader_split.py', 'dm/gfx/tools/tool_lock.py', 'dm/gfx/tools/dmsh_xlate/Program.cs', 'dm/ios/tools/ios_metal.py', 'dm/gfx/nvn/dmsh_chain.h') }}-${{ github.run_id }}
+
       - name: Verify and collect RomFS IMG
         id: img
         if: always()
