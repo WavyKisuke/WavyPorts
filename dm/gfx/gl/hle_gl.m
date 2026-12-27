@@ -3044,19 +3044,29 @@ static int unpack_resolve(const void *p, size_t need, const void **out) {
 typedef struct { GLenum target; GLint level, ifmt, x, y; GLsizei w, h; GLenum format, type; const void *pixels; GLsizei size; int sub, compressed, dsa; GLuint tex_name; } teximg_args;
 static void teximg_impl(const teximg_args *a) __attribute__((used));
 BIGSTUB(teximg_impl);
-// OpenGL BC uploads on iOS are decoded before Metal texture creation. Some A14 Metal
-// devices can report broad BC-compression support while individual BC pixel formats (notably
-// BC3) still fail texture creation with an invalid pixelFormat. Do not use that broad capability
-// bit as the gate on iOS; retain the hardware-compressed path on macOS when it is supported.
+// OpenGL BC uploads are decoded before Metal texture creation on GPUs without BC.
+// Some A14 Metal devices can report broad BC-compression support while individual BC
+// pixel formats (notably BC3) still fail texture creation with an invalid pixelFormat,
+// so on iOS the gate is the GPU family, not that capability bit: Apple7/Apple8
+// (A14-A16) decode, Apple9+ (A17 Pro and later, which sample BC) keep native BC.
+// DM_GL_BC_FALLBACK=always|never overrides the tier detection (A/B tests).
 static int gl_bc_fallback_required(void) {
+    static int v = -1;
+    if (v < 0) {
+        const char *e = getenv("DM_GL_BC_FALLBACK");
+        if (e && !strcmp(e, "always")) v = 1;
+        else if (e && !strcmp(e, "never")) v = 0;
 #if TARGET_OS_IPHONE
-    return 1;
+        else v = !g_dev || ![g_dev supportsFamily:MTLGPUFamilyApple9] ||
+                 ![g_dev supportsBCTextureCompression];
 #else
-    // Test devices and older Metal implementations may not expose this optional selector.
-    // Treat an absent capability query as requiring the safe decoded path.
-    return !g_dev || ![g_dev respondsToSelector:@selector(supportsBCTextureCompression)] ||
-           ![g_dev supportsBCTextureCompression];
+        // Test devices and older Metal implementations may not expose this optional selector.
+        // Treat an absent capability query as requiring the safe decoded path.
+        else v = !g_dev || ![g_dev respondsToSelector:@selector(supportsBCTextureCompression)] ||
+                 ![g_dev supportsBCTextureCompression];
 #endif
+    }
+    return v;
 }
 static int gl_bc_unpack_info(int f, uint32_t *nvn_fmt, int *block_bytes, int *out_fmt) {
     switch (f) {
