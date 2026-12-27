@@ -1,0 +1,320 @@
+name: Universal IPA Builder (macOS, Switch 2 .nup/dump)
+
+# macOS twin of universal-ipa.yml (Windows + Linux): same prepared-archive
+# input, same staging (win/stage_extracted.py), native builder
+# (scripts/build_ipa_from_nsp.py) on the xcode-27 runner.
+#
+# prepared_build_url is REQUIRED and has no default: the archive link is
+# given at dispatch time only, never committed to this file (a link may
+# carry a download token; win/download_prepared.py reads it from the
+# environment, masks it, and logs only host/bytes/kind). One https archive
+# (.tar.zst/.tar/.tar.gz/.zip) or a Google Drive share link holding either
+# a decrypted Switch 2 .nup, a dump folder (base/, updates/<version>/,
+# dlc/), an existing <title_id>_build/extract tree, or original packages.
+# .nup/dump/existing layouts need no prod.keys; packages use the
+# PROD_KEYS secret. Output is split: IPA artifact + separate RomFS.img
+# artifact, uploaded even on failure. Ampere (NVN2/sm86) shaders use the
+# same cache key shape as Windows/Linux, so caches cross-restore.
+
+on:
+  workflow_dispatch:
+    inputs:
+      prepared_build_url:
+        description: "Direct https link to one prepared archive (.tar.zst/.tar/.tar.gz/.zip) or Google Drive share link"
+        required: true
+        type: string
+      title_id:
+        description: "Game title ID (16 hex characters)"
+        required: true
+        type: string
+        default: "0100A3D00E1CE000"
+      package_version:
+        description: "Game package version (for example v0 or v524288)"
+        required: true
+        type: string
+        default: "v0"
+      output_name:
+        description: "Output name without .ipa (letters, numbers, dot, dash, underscore)"
+        required: true
+        type: string
+        default: "Donkey-Kong-Bananza"
+      output_mode:
+        description: "Artifacts to keep"
+        required: true
+        type: choice
+        default: both
+        options: [both, ipa-only, img-only]
+      bc_mode:
+        description: "A14-A16 BC textures: exact RGBA8 (default, pixel-exact) or ASTC 4x4 (same size/mips, less memory)"
+        required: true
+        type: choice
+        default: exact
+        options: [exact, astc]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: universal-ipa-macos-${{ inputs.title_id }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: macOS - build iOS IPA + RomFS IMG
+    runs-on: xcode-27
+    timeout-minutes: 360
+    env:
+      TITLE_ID: ${{ inputs.title_id }}
+      PACKAGE_VERSION: ${{ inputs.package_version }}
+      OUTPUT_NAME: ${{ inputs.output_name }}
+      PYTHONUNBUFFERED: "1"
+      DMSH_TARGETS: "ios"
+      J: "3"
+      DM_GL_BC_FALLBACK: "auto"
+      DM_NVN_BC_ALIAS: "1"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Reclaim runner disk space
+        run: |
+          set -euo pipefail
+          df -h /
+          ACTIVE="$(cd "$(xcode-select -p)" && pwd -P)"
+          shopt -s nullglob
+          for APP in /Applications/Xcode*.app; do
+            [ -d "$APP/Contents/Developer" ] || continue
+            [ "$(cd "$APP/Contents/Developer" && pwd -P)" != "$ACTIVE" ] && sudo rm -rf "$APP"
+          done
+          shopt -u nullglob
+          sudo rm -rf "$HOME/Library/Developer/Xcode/DerivedData" "$HOME/Library/Developer/Xcode/Archives" "$HOME/Library/Developer/Xcode/iOS DeviceSupport" "$HOME/Library/Developer/Xcode/DocumentationCache" "$HOME/Library/Developer/CoreSimulator" "$HOME/Library/Caches/org.swift.swiftpm" "$HOME/Library/Caches/Homebrew" "$HOME/Library/Caches/pip" "/Library/Developer/CoreSimulator" "/usr/local/lib/android" "$HOME/Library/Android" "$HOME/.android" "$HOME/.dotnet" "$HOME/.nuget" "$HOME/.gradle" "$HOME/.m2" "/usr/local/share/dotnet" "/opt/hostedtoolcache"
+          brew cleanup -s 2>/dev/null || true
+          df -h /
+
+      - name: Check Xcode and iOS Metal
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          xcrun -sdk iphoneos metal --version
+          xcrun -sdk iphoneos metallib --version
+          xcodebuild -downloadComponent MetalToolchain
+
+      - name: Install dependencies
+        run: |
+          set -euo pipefail
+          brew install python@3.12 xcodegen zstd glslang p7zip
+          BASE_PY="$(brew --prefix python@3.12)/bin/python3.12"
+          "$BASE_PY" -m venv "$RUNNER_TEMP/universal-venv"
+          PY="$RUNNER_TEMP/universal-venv/bin/python"
+          "$PY" -m pip install --no-cache-dir --upgrade pip
+          "$PY" -m pip install --no-cache-dir lz4 "capstone>=5,<6" fonttools nsz zbic "backports.zstd; python_version < '3.14'"
+          "$PY" -m pip cache purge || true
+          brew cleanup -s 2>/dev/null || true
+          rm -rf "$HOME/Library/Caches/Homebrew" "$HOME/Library/Caches/pip"
+          echo "PYTHON_BIN=$PY" >> "$GITHUB_ENV"
+          df -h "$RUNNER_TEMP"
+
+      - name: Validate inputs
+        run: |
+          set -euo pipefail
+          case "$TITLE_ID" in
+            *[!0-9A-Fa-f]*|"") echo "::error::title_id must be 16 hex characters"; exit 1 ;;
+          esac
+          [ "${#TITLE_ID}" -eq 16 ] || { echo "::error::title_id must be 16 hex characters"; exit 1; }
+          case "$OUTPUT_NAME" in
+            *[!A-Za-z0-9._-]*|"") echo "::error::output_name: letters, numbers, dot, dash, underscore only"; exit 1 ;;
+          esac
+          test -f win/stage_extracted.py || { echo "::error::win/stage_extracted.py missing on this branch"; exit 1; }
+          grep -q 'NEEDS_KEYS' win/stage_extracted.py || { echo "::error::stage_extracted.py lacks Switch 2 .nup/dump staging; use the switch2-upstream-sync branch"; exit 1; }
+
+      - name: Download and stage prepared game build
+        env:
+          PREPARED_URL: ${{ inputs.prepared_build_url }}
+        run: |
+          set -euo pipefail
+          DOWNLOAD_DIR="$RUNNER_TEMP/prepared"
+          STAGE_DIR="$DOWNLOAD_DIR/stage"
+          mkdir -p "$DOWNLOAD_DIR" "$STAGE_DIR"
+          ARCHIVE="$DOWNLOAD_DIR/prepared-archive"
+          # URL comes from the environment only; download_prepared masks it
+          # and logs host/bytes/kind, never the link or its token.
+          "$PYTHON_BIN" win/download_prepared.py --out "$ARCHIVE" --github-env "$GITHUB_ENV"
+          KIND=$(grep '^PREPARED_ARCHIVE_KIND=' "$GITHUB_ENV" | tail -n 1 | cut -d= -f2)
+          case "$KIND" in
+            tar.zst) zstd -t "$ARCHIVE"; zstd -d -c "$ARCHIVE" | tar -xf - -C "$STAGE_DIR" ;;
+            tar) tar -xf "$ARCHIVE" -C "$STAGE_DIR" ;;
+            tar.gz) tar -xzf "$ARCHIVE" -C "$STAGE_DIR" ;;
+            zip) 7z x "$ARCHIVE" "-o$STAGE_DIR" -y ;;
+            *) echo "::error::Unsupported prepared archive kind: $KIND"; exit 1 ;;
+          esac
+          rm -f "$ARCHIVE"
+          MARKER=""
+          PROFILE="$GITHUB_WORKSPACE/dm/games/$TITLE_ID/game.tsv"
+          if [ -f "$PROFILE" ]; then
+            MARKER=$(awk -F '\t' '$1 == "romfs_marker" { print $2; exit }' "$PROFILE")
+          fi
+          "$PYTHON_BIN" win/stage_extracted.py --stage "$STAGE_DIR" --title-id "$TITLE_ID" \
+            --package-version "$PACKAGE_VERSION" --marker "$MARKER" --github-env "$GITHUB_ENV"
+          echo "STAGE_DIR=$STAGE_DIR" >> "$GITHUB_ENV"
+          df -h "$RUNNER_TEMP"
+
+      # Same key shape as universal-ipa.yml / Naruto macOS, so a cache saved
+      # by the Windows or Linux run restores here and vice versa.
+      - name: Restore compiled shader cache
+        uses: actions/cache/restore@v4
+        with:
+          enableCrossOsArchive: true
+          path: |
+            ${{ runner.temp }}/prepared/stage/*_build/shader/cache
+            ${{ runner.temp }}/prepared/stage/*_build/shader/ios
+          key: shader-macOS-${{ inputs.title_id }}-${{ inputs.package_version }}-${{ hashFiles('dm/gfx/tools/dmsh_*.py', 'dm/gfx/tools/dmsh_chain.lock', 'dm/gfx/tools/own_compilers.py', 'dm/gfx/tools/shader_split.py', 'dm/gfx/tools/tool_lock.py', 'dm/gfx/tools/dmsh_xlate/Program.cs', 'dm/ios/tools/ios_metal.py', 'dm/gfx/nvn/dmsh_chain.h', 'win/merge_shader_shards.py') }}
+          restore-keys: |
+            shader-macOS-${{ inputs.title_id }}-${{ inputs.package_version }}-
+            shader-Windows-${{ inputs.title_id }}-${{ inputs.package_version }}-
+            shader-Linux-${{ inputs.title_id }}-${{ inputs.package_version }}-
+
+      - name: Write prod.keys (package layout only)
+        env:
+          PROD_KEYS_CONTENT: ${{ secrets.PROD_KEYS }}
+        run: |
+          set -euo pipefail
+          if [ "${EXTRACTED:-0}" = "1" ] || [ "${NEEDS_KEYS:-1}" = "0" ]; then
+            echo "Layout ${LAYOUT:-}: prod.keys not needed, skipping."
+          else
+            test -n "$PROD_KEYS_CONTENT" || { echo "::error::Package layout needs the PROD_KEYS secret"; exit 1; }
+            KEYS_PATH="$RUNNER_TEMP/prod.keys"
+            printf '%s' "$PROD_KEYS_CONTENT" > "$KEYS_PATH"
+            chmod 600 "$KEYS_PATH"
+            echo "PROD_KEYS_PATH=$KEYS_PATH" >> "$GITHUB_ENV"
+          fi
+
+      - name: Write A14-A16 no-BC runtime settings
+        env:
+          BC_MODE: ${{ inputs.bc_mode }}
+        run: |
+          set -euo pipefail
+          if [ "$BC_MODE" = "astc" ]; then
+            printf '%s\n' 'DM_NO_BC_ASTC=all' 'DM_NVN_BC_ALIAS=1' 'DM_GL_BC_FALLBACK=auto' > "$RUNNER_TEMP/universal-env.txt"
+          else
+            printf '%s\n' 'DM_NO_BC_ASTC=0' 'DM_NO_BC_CPU=bc1-3' 'DM_NVN_BC_ALIAS=1' 'DM_GL_BC_FALLBACK=auto' > "$RUNNER_TEMP/universal-env.txt"
+          fi
+          cat "$RUNNER_TEMP/universal-env.txt"
+
+      - name: Build iPhone IPA with RomFS kept separate
+        id: build
+        continue-on-error: true
+        env:
+          DM_DELETE_PACKAGES_BEFORE_IPA: "1"
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/output"
+          IPA="$RUNNER_TEMP/output/${OUTPUT_NAME}.ipa"
+          # --build-root pins <title>_build under the stage folder for
+          # .nup/dump/package layouts, matching the shader-cache paths.
+          if [ "${EXTRACTED:-0}" = "1" ]; then
+            "$PYTHON_BIN" scripts/build_ipa_from_nsp.py "$GAME_BUILD" \
+              --existing-build --title-id "$TITLE_ID" \
+              --package "$PACKAGE_VERSION" --platform ios \
+              --gpu none --allow-other-metal \
+              --romfs separate --keep-extracted \
+              --env-file "$RUNNER_TEMP/universal-env.txt" \
+              --out "$IPA" --progress lines
+          else
+            KEYS_ARG=(); if [ -n "${PROD_KEYS_PATH:-}" ]; then KEYS_ARG=(-k "$PROD_KEYS_PATH"); fi
+            "$PYTHON_BIN" scripts/build_ipa_from_nsp.py "$GAME_INPUT" \
+              "${KEYS_ARG[@]}" \
+              --title-id "$TITLE_ID" \
+              --package "$PACKAGE_VERSION" --platform ios \
+              --build-root "$STAGE_DIR" \
+              --gpu none --allow-other-metal \
+              --romfs separate --keep-extracted \
+              --env-file "$RUNNER_TEMP/universal-env.txt" \
+              --out "$IPA" --progress lines
+          fi
+
+      - name: Save compiled shader cache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          enableCrossOsArchive: true
+          path: |
+            ${{ runner.temp }}/prepared/stage/*_build/shader/cache
+            ${{ runner.temp }}/prepared/stage/*_build/shader/ios
+          key: shader-macOS-${{ inputs.title_id }}-${{ inputs.package_version }}-${{ hashFiles('dm/gfx/tools/dmsh_*.py', 'dm/gfx/tools/dmsh_chain.lock', 'dm/gfx/tools/own_compilers.py', 'dm/gfx/tools/shader_split.py', 'dm/gfx/tools/tool_lock.py', 'dm/gfx/tools/dmsh_xlate/Program.cs', 'dm/ios/tools/ios_metal.py', 'dm/gfx/nvn/dmsh_chain.h', 'win/merge_shader_shards.py') }}-${{ github.run_id }}
+
+      - name: Verify and collect RomFS IMG
+        id: img
+        if: always()
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/output"
+          IMG="$("$PYTHON_BIN" -c 'import re,sys; from pathlib import Path; root=Path(sys.argv[1]); found=[(int(m.group(1)),p) for p in root.glob("**/extract/v*/RomFS.img") if (m:=re.fullmatch(r"v(\d+)",p.parent.name))]; print(max(found,key=lambda x:x[0])[1] if found else "")' "$RUNNER_TEMP/prepared/stage")"
+          if [ -z "$IMG" ] || [ ! -s "$IMG" ]; then echo "::error::RomFS.img not found"; exit 1; fi
+          "$PYTHON_BIN" -I dm/tools/romfs_image.py --identity "$IMG"
+          shasum -a 256 "$IMG"
+          stat -f 'RomFS.img bytes: %z' "$IMG"
+          mv "$IMG" "$RUNNER_TEMP/output/RomFS.img"
+          df -h "$RUNNER_TEMP"
+
+      - name: Verify IPA
+        id: ipa
+        if: always()
+        run: |
+          set -euo pipefail
+          IPA="$RUNNER_TEMP/output/${OUTPUT_NAME}.ipa"
+          if [ ! -s "$IPA" ]; then echo "::error::IPA not found"; exit 1; fi
+          unzip -t "$IPA" | tail -3
+          stat -f 'IPA bytes: %z' "$IPA"
+          ls -lh "$RUNNER_TEMP/output"
+          df -h "$RUNNER_TEMP"
+
+      - name: Upload IPA
+        if: always() && inputs.output_mode != 'img-only'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.output_name }}-macOS-IPA
+          path: ${{ runner.temp }}/output/${{ inputs.output_name }}.ipa
+          if-no-files-found: warn
+          compression-level: 0
+          retention-days: 7
+
+      - name: Upload RomFS IMG
+        if: always() && inputs.output_mode != 'ipa-only'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.output_name }}-macOS-RomFS-IMG
+          path: |
+            ${{ runner.temp }}/output/RomFS.img
+            ${{ runner.temp }}/prepared/stage/**/extract/v*/RomFS.img
+          if-no-files-found: warn
+          compression-level: 0
+          retention-days: 7
+
+      - name: Report incomplete outputs after uploads
+        if: always() && (steps.build.outcome != 'success' || steps.ipa.outcome != 'success' || steps.img.outcome != 'success')
+        run: |
+          echo "::error::macOS universal IPA/IMG build or verification was incomplete; any valid outputs were uploaded."
+          exit 1
+
+      - name: Upload diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.output_name }}-macOS-diagnostics
+          path: |
+            ${{ runner.temp }}/prepared/stage/*_build/logs/*.log
+            ${{ runner.temp }}/prepared/stage/*_build/logs/*.txt
+            ${{ runner.temp }}/prepared/stage/*_survey/*.md
+            ${{ runner.temp }}/prepared/stage/*_build/profile/**/game.tsv
+          if-no-files-found: warn
+          compression-level: 6
+          retention-days: 7
+
+      - name: Clean temporary inputs
+        if: always()
+        run: |
+          rm -rf "$RUNNER_TEMP/prepared" "$RUNNER_TEMP/universal-venv" "$RUNNER_TEMP/prod.keys"
+          df -h "$RUNNER_TEMP"
