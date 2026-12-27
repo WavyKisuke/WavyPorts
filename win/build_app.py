@@ -673,7 +673,8 @@ def main():
         if r.returncode: print(r.stderr, file=sys.stderr); die('compat_rt.c')
     objs = compile_all(clang, sdk, files, incs, base / 'obj', [])
     link(clang, sdk, objs, fws, flags.split(), app / 'DmIOS')
-    verify_embedded_sections(app / 'DmIOS', mods, patched)\n    # The entitlements the app asks for, in an ad-hoc signature of its own (win/macho_sign.py): the player's signing tool keeps those its Apple ID allows. Increased Memory Limit
+    verify_embedded_sections(app / 'DmIOS', mods, patched)
+    # The entitlements the app asks for, in an ad-hoc signature of its own (win/macho_sign.py): the player's signing tool keeps those its Apple ID allows. Increased Memory Limit
     # is free to enable on an App ID (SideInstaller does it), but SideStore installs only what the executable asks for: unsigned, it asked for nothing
     # On by default (NXW_ENTITLEMENTS=0 / --no-entitlements leaves the executable unsigned). Checked against rcodesign's own ad-hoc signature; SideStore with Increased Memory Limit
     # enabled for the App ID (SideInstaller) installs it On, and a signing tool that may not grant it drops it: the app opens either way
