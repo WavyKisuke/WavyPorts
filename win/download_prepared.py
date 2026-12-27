@@ -11,7 +11,7 @@ anything else can echo it.
 
 Supported links:
 - any direct https URL serving one archive file
-  (.7z / .tar.zst / .tar / .tar.gz / .zip; the kind is sniffed from magic
+  (.tar.zst / .tar / .tar.gz / .zip; the kind is sniffed from magic
   bytes, so extension-less links work too)
 - Google Drive share links (drive.google.com/file/d/<id>/...,
   drive.google.com/open?id=<id>, .../uc?id=<id>): rewritten to the
@@ -110,11 +110,13 @@ def interstitial_url(html, base):
 
 def sniff_kind(head):
     """Archive kind from magic bytes (head = first >=512 bytes)."""
-    if head[:6] == b"7z\xbc\xaf\x27\x1c":\n        return "7z"\n    if head[:4] == b"\x28\xb5\x2f\xfd":
+    if head[:4] == bytes((0x28, 0xB5, 0x2F, 0xFD)):
         return "tar.zst"
-    if head[:4] in (b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08"):
+    if head[:4] in (bytes((0x50, 0x4B, 0x03, 0x04)),
+                    bytes((0x50, 0x4B, 0x05, 0x06)),
+                    bytes((0x50, 0x4B, 0x07, 0x08))):
         return "zip"
-    if head[:3] == b"\x1f\x8b\x08":
+    if head[:3] == bytes((0x1F, 0x8B, 0x08)):
         return "tar.gz"
     if len(head) > 262 and head[257:262] == b"ustar":
         return "tar"
