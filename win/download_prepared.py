@@ -170,7 +170,7 @@ def download(url, dest):
             if kind is None:
                 raise DownloadError(
                     f"download from {host} is not a .tar.zst/.tar/.tar.gz/"
-                    ".zip archive (unrecognised magic bytes). Split "
+                    ".zip/.7z archive (unrecognised magic bytes). Split "
                     ".part-* archives are not supported over a link; "
                     "upload one archive file.")
             total = len(head)
