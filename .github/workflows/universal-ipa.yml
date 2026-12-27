@@ -3,7 +3,7 @@ name: Universal IPA Builder (Windows + Linux)
 # One workflow for any prepared game, from WavyKisuke/Ports or a direct
 # link. Give exactly one of prepared_build_tag (a Ports release holding
 # Universal-Game-build.tar.zst.part-* parts) or prepared_build_url (one
-# https link to a single .tar.zst/.tar/.tar.gz/.zip archive; a Google
+# https link to a single .tar.zst/.tar/.tar.gz/.zip/.7z archive; a Google
 # Drive share link works too, see win/download_prepared.py). Either way
 # the archive holds <title_id>_build in one of three layouts, detected
 # by win/stage_extracted.py after untarring:
