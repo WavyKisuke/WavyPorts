@@ -57,10 +57,10 @@ on:
         type: string
         default: ""
       prepared_build_url:
-        description: "Direct https link to one prepared archive (.tar.zst/.tar/.tar.gz/.zip) or Google Drive share link (or use prepared_build_tag)"
+        description: "Direct https link to one prepared archive (.tar.zst/.tar/.tar.gz/.zip/.7z) or Google Drive share link (or use prepared_build_tag)"
         required: false
         type: string
-        default: "https://ts.buzzheavier.com/d/5nag0wjsa44m?v=U2s5CdDIU1Gd0VRpraVLl8ZM5LXeisah6hWY_owWSJG3JZpGMMOfegTCZLJzPjqzaX1c12jt5D9U2mqFoWCLNi0vFoUFgNRgdINss-OAeWfPbwVOKQGWmqJhD46j7F9oxCQWvhq-taJqmXieEzSMdxmX9YxT6AnbDg28ZFzG-n8UhzAcVOBWiD_ESt1Mn8z4VcJVWA"
+        default: "https://ts.buzzheavier.com/d/5nag0wjsa44m?v=iJEQ1a0sfcODxrkSKjR7EX3jGtMIvc3G099y8LfgDov6_6hPwCjb09Z1nZ0p3HVmswHtk2ExbVcwsemItRAKeOnR06UQ0c_NpeMt_vjlEEp5h3I4pU90EnKe_-jRk2I6sLEGt4dNutbCxvyP49slCHZbgXhaNqxRnPhVQDpTfJxTbsd0oX4yvPe2LzMk_1D_hmX8UA"
       title_id:
         description: "Game title ID (16 hex characters)"
         required: true
@@ -318,7 +318,7 @@ jobs:
             if (-not $innerTar) { throw "The .tar.gz archive did not contain a .tar." }
             7z x $innerTar.FullName "-o$stageDir" -y | Out-Host
           } else {
-            # tar or zip
+            # tar, zip or 7z
             7z x $archive "-o$stageDir" -y | Out-Host
           }
           if ($LASTEXITCODE -ne 0) { throw "Extracting the prepared archive ($kind) failed." }
