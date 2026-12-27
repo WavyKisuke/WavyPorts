@@ -110,7 +110,7 @@ def interstitial_url(html, base):
 
 def sniff_kind(head):
     """Archive kind from magic bytes (head = first >=512 bytes)."""
-    if head[:4] == b"\x28\xb5\x2f\xfd":
+    if head[:6] == b"7z\xbc\xaf\x27\x1c":\n        return "7z"\n    if head[:4] == b"\x28\xb5\x2f\xfd":
         return "tar.zst"
     if head[:4] in (b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08"):
         return "zip"
