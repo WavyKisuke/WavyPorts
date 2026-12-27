@@ -106,6 +106,29 @@ jobs:
       # Windows/Linux driver runs the same source as a .NET DLL, so build
       # it here (framework-dependent, stamped with the in-repo source
       # digest the chain lock checks) instead of committing stale DLLs.
+      - name: Install glslangValidator (GL shader translation)
+        shell: pwsh
+        run: |
+          $tools = Join-Path $env:RUNNER_TEMP "nxw-tools"
+          $downloads = Join-Path $env:RUNNER_TEMP "nxw-downloads"
+          New-Item -ItemType Directory -Force -Path $tools,$downloads | Out-Null
+          gh release download --repo KhronosGroup/glslang --pattern "glslang-*-windows-x86_64-release.zip" --dir $downloads
+          $archive = Get-ChildItem $downloads -Filter "glslang-*-windows-x86_64-release.zip" | Select-Object -First 1
+          if (-not $archive) { throw "Could not download official glslang Windows release." }
+          $out = Join-Path $tools "glslang"
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          7z x $archive.FullName "-o$out" -y | Out-Host
+          $exe = Get-ChildItem $out -Filter "glslangValidator.exe" -File -Recurse | Select-Object -First 1
+          if (-not $exe) {
+            $alt = Get-ChildItem $out -Filter "glslang.exe" -File -Recurse | Select-Object -First 1
+            if ($alt) { Copy-Item $alt.FullName (Join-Path $alt.DirectoryName "glslangValidator.exe"); $exe = Get-Item (Join-Path $alt.DirectoryName "glslangValidator.exe") }
+          }
+          if (-not $exe) { throw "glslang archive contained neither glslangValidator.exe nor glslang.exe." }
+          $exe.DirectoryName | Out-File $env:GITHUB_PATH -Append -Encoding utf8
+          $env:Path = "$($exe.DirectoryName);$env:Path"
+          glslangValidator --version
+          if ($LASTEXITCODE -ne 0) { throw "glslangValidator --version failed." }
+
       - name: Build shader translator DLLs
         shell: pwsh
         run: |
@@ -324,6 +347,29 @@ jobs:
       # Windows/Linux driver runs the same source as a .NET DLL, so build
       # it here (framework-dependent, stamped with the in-repo source
       # digest the chain lock checks) instead of committing stale DLLs.
+      - name: Install glslangValidator (GL shader translation)
+        shell: pwsh
+        run: |
+          $tools = Join-Path $env:RUNNER_TEMP "nxw-tools"
+          $downloads = Join-Path $env:RUNNER_TEMP "nxw-downloads"
+          New-Item -ItemType Directory -Force -Path $tools,$downloads | Out-Null
+          gh release download --repo KhronosGroup/glslang --pattern "glslang-*-windows-x86_64-release.zip" --dir $downloads
+          $archive = Get-ChildItem $downloads -Filter "glslang-*-windows-x86_64-release.zip" | Select-Object -First 1
+          if (-not $archive) { throw "Could not download official glslang Windows release." }
+          $out = Join-Path $tools "glslang"
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          7z x $archive.FullName "-o$out" -y | Out-Host
+          $exe = Get-ChildItem $out -Filter "glslangValidator.exe" -File -Recurse | Select-Object -First 1
+          if (-not $exe) {
+            $alt = Get-ChildItem $out -Filter "glslang.exe" -File -Recurse | Select-Object -First 1
+            if ($alt) { Copy-Item $alt.FullName (Join-Path $alt.DirectoryName "glslangValidator.exe"); $exe = Get-Item (Join-Path $alt.DirectoryName "glslangValidator.exe") }
+          }
+          if (-not $exe) { throw "glslang archive contained neither glslangValidator.exe nor glslang.exe." }
+          $exe.DirectoryName | Out-File $env:GITHUB_PATH -Append -Encoding utf8
+          $env:Path = "$($exe.DirectoryName);$env:Path"
+          glslangValidator --version
+          if ($LASTEXITCODE -ne 0) { throw "glslangValidator --version failed." }
+
       - name: Build shader translator DLLs
         shell: pwsh
         run: |
