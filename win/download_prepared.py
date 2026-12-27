@@ -11,7 +11,7 @@ anything else can echo it.
 
 Supported links:
 - any direct https URL serving one archive file
-  (.tar.zst / .tar / .tar.gz / .zip / .7z; the kind is sniffed from magic
+  (.tar.zst / .tar / .tar.gz / .zip; the kind is sniffed from magic
   bytes, so extension-less links work too)
 - Google Drive share links (drive.google.com/file/d/<id>/...,
   drive.google.com/open?id=<id>, .../uc?id=<id>): rewritten to the
@@ -35,7 +35,18 @@ from html.parser import HTMLParser
 from pathlib import Path
 
 CHUNK = 8 << 20
-USER_AGENT = "Mozilla/5.0 (compatible; nxnative-universal-workflow)"
+# Some file hosts serve an HTML page (or 503) to non-browser clients
+# but the archive to a browser; present as one. The cookie jar below
+# is shared across attempts so a cookie set by a first HTML response
+# rides on the retry.
+BROWSER_HEADERS = {
+    "User-Agent": ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                   "AppleWebKit/537.36 (KHTML, like Gecko) "
+                   "Chrome/131.0.0.0 Safari/537.36"),
+    "Accept": ("text/html,application/xhtml+xml,application/xml;q=0.9,"
+               "application/octet-stream,*/*;q=0.8"),
+    "Accept-Language": "en-US,en;q=0.9",
+}
 DRIVE_HOSTS = {"drive.google.com", "docs.google.com"}
 
 
@@ -112,8 +123,6 @@ def sniff_kind(head):
     """Archive kind from magic bytes (head = first >=512 bytes)."""
     if head[:4] == bytes((0x28, 0xB5, 0x2F, 0xFD)):
         return "tar.zst"
-    if head[:6] == bytes((0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C)):
-        return "7z"
     if head[:4] in (bytes((0x50, 0x4B, 0x03, 0x04)),
                     bytes((0x50, 0x4B, 0x05, 0x06)),
                     bytes((0x50, 0x4B, 0x07, 0x08))):
@@ -126,7 +135,7 @@ def sniff_kind(head):
 
 
 def _open(opener, url):
-    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+    req = urllib.request.Request(url, headers=BROWSER_HEADERS)
     return opener.open(req, timeout=120)
 
 
@@ -137,10 +146,11 @@ def download(url, dest):
     file_id = drive_file_id(parsed)
     target = drive_download_url(file_id) if file_id else url
     host = urllib.parse.urlsplit(target).hostname
+    jar = http.cookiejar.CookieJar()
     opener = urllib.request.build_opener(
-        urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+        urllib.request.HTTPCookieProcessor(jar))
 
-    for attempt in (1, 2):
+    for attempt in (1, 2, 3):
         try:
             resp = _open(opener, target)
         except Exception as exc:  # HTTPError/URLError: message may hold the URL
@@ -151,26 +161,41 @@ def download(url, dest):
                 + "; check the link is public and not expired.")
         with resp:
             ctype = (resp.headers.get("Content-Type") or "").lower()
+            status = getattr(resp, "status", None) or resp.getcode()
+            print(f"[download] attempt {attempt}: {host} HTTP {status}, "
+                  f"content-type={ctype or 'none'}, "
+                  f"cookies={len(jar)}")
             head = resp.read(512)
             kind = sniff_kind(head)
-            if kind is None and "text/html" in ctype and attempt == 1:
+            if kind is None and ("text/html" in ctype
+                                 or head.lstrip()[:1] == b"<"):
                 html = head.decode("utf-8", "replace") + resp.read(
                     1 << 20).decode("utf-8", "replace")
                 follow = interstitial_url(html, resp.geturl())
-                if follow:
-                    print(f"[download] {host} served a confirm page; following it")
+                if follow and attempt < 3:
+                    print(f"[download] {host} served a confirm page "
+                          f"(content-type={ctype or 'none'}); following it")
                     target = follow
                     host = urllib.parse.urlsplit(target).hostname
                     continue
+                if attempt < 3:
+                    # Host may set a cookie / check the browser headers
+                    # on the first hit and serve the file on retry.
+                    print(f"[download] {host} served HTML "
+                          f"(content-type={ctype or 'none'}, "
+                          f"cookies={len(jar)}); retrying with cookies")
+                    continue
                 raise DownloadError(
-                    f"{host} served a web page, not an archive. For Google "
+                    f"{host} served a web page, not an archive "
+                    f"(content-type={ctype or 'none'}). For Google "
                     "Drive the file must be shared 'anyone with the link'; "
                     "for other hosts use the direct file link, not a "
                     "landing page.")
             if kind is None:
                 raise DownloadError(
                     f"download from {host} is not a .tar.zst/.tar/.tar.gz/"
-                    ".zip/.7z archive (unrecognised magic bytes). Split "
+                    f".zip archive (unrecognised magic bytes, "
+                    f"content-type={ctype or 'none'}). Split "
                     ".part-* archives are not supported over a link; "
                     "upload one archive file.")
             total = len(head)
