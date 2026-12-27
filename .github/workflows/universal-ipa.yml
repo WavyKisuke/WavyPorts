@@ -26,6 +26,13 @@ name: Universal IPA Builder (Windows + Linux)
 # Extracted layouts build with --existing-build --title-id and need no
 # original packages and no prod.keys; the game must have a profile in
 # dm/games. Package layout uses the normal NSP path.
+# Switch 2: the archive may instead hold one decrypted .nup container or
+# a dump folder (base/, updates/<version>/, dlc/); staging detects it
+# (layout=nup/dump, NEEDS_KEYS=0), no prod.keys, and the builder reads it
+# directly. Ampere (sm86/NVN2) shaders shard/cache like Maxwell ones:
+# the cache key hashFiles dm/gfx/tools/dmsh_*.py already covers
+# dmsh_ampere.py and the mesh/RT chain. Split IPA + RomFS.img sizes are
+# printed at collect/upload; output_mode both/ipa-only/img-only applies.
 #
 # Required repository secrets:
 #   HINOKAMI_STORAGE_TOKEN (or PORTS_TOKEN)  read access to WavyKisuke/Ports (prepared release and
@@ -359,8 +366,8 @@ jobs:
       - name: Write prod.keys
         shell: pwsh
         run: |
-          if ($env:EXTRACTED -eq "1") {
-            Write-Host "Extracted layout ($env:LAYOUT): prod.keys not needed, skipping."
+          if ($env:EXTRACTED -eq "1" -or $env:NEEDS_KEYS -eq "0") {
+            Write-Host "Layout $env:LAYOUT: prod.keys not needed, skipping."
           } else {
             if (-not $env:PROD_KEYS_CONTENT) { throw "Package layout needs the PROD_KEYS secret (contents of your own prod.keys)." }
             $keys = Join-Path $env:RUNNER_TEMP "prod.keys"
@@ -377,7 +384,8 @@ jobs:
           if ($env:EXTRACTED -eq "1") {
             python win/build_ipa_windows.py "$env:GAME_BUILD" --existing-build --title-id "$env:TITLE_ID" --package "$env:PACKAGE_VERSION" --platform ios --gpu none --allow-other-metal --allow-other-spirv-cross --romfs separate --keep-extracted --shader-shard "${{ matrix.shard }}/${{ inputs.shards }}" --shaders-only --out $ipa
           } else {
-            python win/build_ipa_windows.py "$env:GAME_INPUT" -k "$env:PROD_KEYS_PATH" --package "$env:PACKAGE_VERSION" --platform ios --gpu none --allow-other-metal --allow-other-spirv-cross --romfs separate --keep-extracted --shader-shard "${{ matrix.shard }}/${{ inputs.shards }}" --shaders-only --out $ipa
+            $keysArg = @(); if ($env:PROD_KEYS_PATH) { $keysArg = @("-k", $env:PROD_KEYS_PATH) }
+            python win/build_ipa_windows.py "$env:GAME_INPUT" @keysArg --package "$env:PACKAGE_VERSION" --platform ios --gpu none --allow-other-metal --allow-other-spirv-cross --romfs separate --keep-extracted --shader-shard "${{ matrix.shard }}/${{ inputs.shards }}" --shaders-only --out $ipa
           }
 
 
@@ -701,8 +709,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if [ "${EXTRACTED:-0}" = "1" ]; then
-            echo "Extracted layout (${LAYOUT:-}): prod.keys not needed, skipping."
+          if [ "${EXTRACTED:-0}" = "1" ] || [ "${NEEDS_KEYS:-1}" = "0" ]; then
+            echo "Layout ${LAYOUT:-}: prod.keys not needed, skipping."
           else
             if [ -z "${PROD_KEYS_CONTENT:-}" ]; then
               echo "::error::Package layout needs the PROD_KEYS secret (contents of your own prod.keys)."
@@ -737,8 +745,9 @@ jobs:
               --shader-shard "${{ matrix.shard }}/${{ inputs.shards }}" --shaders-only \
               --out "$IPA_PATH"
           else
+            KEYS_ARG=(); if [ -n "${PROD_KEYS_PATH:-}" ]; then KEYS_ARG=(-k "$PROD_KEYS_PATH"); fi
             SDKROOT="$IOS_SDK" python3 win/build_ipa_windows.py "$GAME_INPUT" \
-              -k "$PROD_KEYS_PATH" \
+              "${KEYS_ARG[@]}" \
               --package "$PACKAGE_VERSION" \
               --platform ios \
               --gpu none \
@@ -1059,8 +1068,8 @@ jobs:
       - name: Write prod.keys
         shell: pwsh
         run: |
-          if ($env:EXTRACTED -eq "1") {
-            Write-Host "Extracted layout ($env:LAYOUT): prod.keys not needed, skipping."
+          if ($env:EXTRACTED -eq "1" -or $env:NEEDS_KEYS -eq "0") {
+            Write-Host "Layout $env:LAYOUT: prod.keys not needed, skipping."
           } else {
             if (-not $env:PROD_KEYS_CONTENT) { throw "Package layout needs the PROD_KEYS secret (contents of your own prod.keys)." }
             $keys = Join-Path $env:RUNNER_TEMP "prod.keys"
@@ -1077,7 +1086,8 @@ jobs:
           if ($env:EXTRACTED -eq "1") {
             python win/build_ipa_windows.py "$env:GAME_BUILD" --existing-build --title-id "$env:TITLE_ID" --package "$env:PACKAGE_VERSION" --platform ios --gpu none --allow-other-metal --allow-other-spirv-cross --romfs separate --keep-extracted --out $ipa
           } else {
-            python win/build_ipa_windows.py "$env:GAME_INPUT" -k "$env:PROD_KEYS_PATH" --package "$env:PACKAGE_VERSION" --platform ios --gpu none --allow-other-metal --allow-other-spirv-cross --romfs separate --keep-extracted --out $ipa
+            $keysArg = @(); if ($env:PROD_KEYS_PATH) { $keysArg = @("-k", $env:PROD_KEYS_PATH) }
+            python win/build_ipa_windows.py "$env:GAME_INPUT" @keysArg --package "$env:PACKAGE_VERSION" --platform ios --gpu none --allow-other-metal --allow-other-spirv-cross --romfs separate --keep-extracted --out $ipa
           }
           if ($LASTEXITCODE -ne 0) { throw "IPA builder failed with exit code $LASTEXITCODE." }
           if (-not (Test-Path $ipa)) { throw "IPA builder finished without producing $ipa." }
@@ -1109,6 +1119,7 @@ jobs:
           } elseif ($env:OUTPUT_MODE -eq "both") {
             if (-not (Test-Path $imgOut) -or (Get-Item $imgOut).Length -eq 0) { throw "both mode: RomFS.img missing from output; refusing to ship IPA-only silently." }
             if ((Get-Item $ipa).Length -eq 0) { throw "both mode: IPA is empty." }
+            Write-Host "Split sizes: IPA $((Get-Item $ipa).Length) bytes, RomFS.img $((Get-Item $imgOut).Length) bytes"
           } else { throw "Unsupported output mode: $env:OUTPUT_MODE" }
           Get-ChildItem $out | Select-Object Name,Length | Format-Table -AutoSize
 
@@ -1482,8 +1493,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if [ "${EXTRACTED:-0}" = "1" ]; then
-            echo "Extracted layout (${LAYOUT:-}): prod.keys not needed, skipping."
+          if [ "${EXTRACTED:-0}" = "1" ] || [ "${NEEDS_KEYS:-1}" = "0" ]; then
+            echo "Layout ${LAYOUT:-}: prod.keys not needed, skipping."
           else
             if [ -z "${PROD_KEYS_CONTENT:-}" ]; then
               echo "::error::Package layout needs the PROD_KEYS secret (contents of your own prod.keys)."
@@ -1517,8 +1528,9 @@ jobs:
               --keep-extracted \
               --out "$IPA_PATH"
           else
+            KEYS_ARG=(); if [ -n "${PROD_KEYS_PATH:-}" ]; then KEYS_ARG=(-k "$PROD_KEYS_PATH"); fi
             SDKROOT="$IOS_SDK" python3 win/build_ipa_windows.py "$GAME_INPUT" \
-              -k "$PROD_KEYS_PATH" \
+              "${KEYS_ARG[@]}" \
               --package "$PACKAGE_VERSION" \
               --platform ios \
               --gpu none \
