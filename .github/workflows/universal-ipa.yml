@@ -99,6 +99,11 @@ on:
           - both
           - ipa-only
           - img-only
+      reuse_prepared_run_id:
+        description: "Reuse the kept prepared-archive artifact from this previous run ID instead of downloading the URL again (give the same prepared_build_url; artifact expires after 7 days)"
+        required: false
+        type: string
+        default: ""
       reuse_shard_run_id:
         description: "Reuse shader-shard artifacts from this previous run ID instead of recompiling shards (needs shards > 1; artifacts expire after 1 day)"
         required: false
@@ -283,10 +288,55 @@ jobs:
           Remove-Item $xip -Force
           python win/doctor.py
 
+      # Prepared-archive reuse: the direct-link archive is downloaded once
+      # and kept for later jobs/runs instead of re-downloading it in every
+      # shard + final job. Two stores, because the repo-wide Actions cache
+      # limit is 10 GB TOTAL (shared with the shader caches, LRU-evicted):
+      #  - archives <= 8 GiB: actions/cache, key = sha256(prepared URL),
+      #    cross-OS, restored before download and saved after by the keeper
+      #    job only (shard 0, or the build job when there are no shards).
+      #  - larger archives (e.g. a 19 GiB .7z, which can never fit the
+      #    cache): the keeper uploads a prepared-archive-<title> artifact
+      #    (7-day retention); dispatch later runs with
+      #    reuse_prepared_run_id=<that run> + the same URL to pull the
+      #    archive from GitHub instead of the slow host. Within one run
+      #    the other shards still download in parallel (they cannot wait
+      #    on shard 0 without serialising the matrix), but every rerun
+      #    after the first keeper upload skips the host entirely.
+      - name: Prepared archive cache key
+        id: prepared-cache-key
+        if: inputs.prepared_build_url != '' && inputs.reuse_prepared_run_id == ''
+        shell: pwsh
+        env:
+          PREPARED_URL: ${{ inputs.prepared_build_url }}
+        run: |
+          $sha = [System.Security.Cryptography.SHA256]::Create()
+          $hash = -join ($sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($env:PREPARED_URL)) | ForEach-Object { $_.ToString('x2') })
+          "hash=$hash" | Out-File $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Restore prepared archive cache
+        id: prepared-cache
+        if: inputs.prepared_build_url != '' && inputs.reuse_prepared_run_id == ''
+        uses: actions/cache/restore@v4
+        with:
+          enableCrossOsArchive: true
+          path: ${{ runner.temp }}/prepared-cache
+          key: prepared-v1-${{ inputs.title_id }}-${{ steps.prepared-cache-key.outputs.hash }}
+
+      - name: Download kept prepared archive artifact
+        if: inputs.reuse_prepared_run_id != ''
+        uses: actions/download-artifact@v4
+        with:
+          name: prepared-archive-${{ inputs.title_id }}
+          path: ${{ runner.temp }}/prepared-cache
+          run-id: ${{ inputs.reuse_prepared_run_id }}
+          github-token: ${{ github.token }}
+
       - name: Download and stage prepared game build
         shell: pwsh
         env:
           PREPARED_URL: ${{ inputs.prepared_build_url }}
+          PREPARED_KEEP: ${{ (matrix.shard == 0 && inputs.reuse_prepared_run_id == '') && '1' || '0' }}
           PREPARED_ARCHIVE_PASSWORD: ${{ inputs.prepared_archive_password || secrets.PREPARED_ARCHIVE_PASSWORD }}
         run: |
           $download = Join-Path $env:RUNNER_TEMP "prepared"
@@ -297,11 +347,44 @@ jobs:
           if ($env:PREPARED_URL) {
             # Direct link (or Drive share link): one archive file, kind
             # sniffed from magic bytes; the URL itself is never logged.
+            # A cache/artifact hit in prepared-cache skips the download.
             $archive = Join-Path $download "prepared-archive"
-            python win/download_prepared.py --out $archive --github-env $env:GITHUB_ENV
-            if ($LASTEXITCODE -ne 0) { throw "Downloading the prepared archive from the direct link failed (see [download] lines above)." }
-            $envFile = Get-Content $env:GITHUB_ENV
-            $kind = (($envFile | Where-Object { $_ -match '^PREPARED_ARCHIVE_KIND=' } | Select-Object -Last 1) -split '=', 2)[1]
+            $cachedArchive = Join-Path $env:RUNNER_TEMP "prepared-cache/prepared-archive"
+            $cachedKindFile = Join-Path $env:RUNNER_TEMP "prepared-cache/prepared-archive.kind"
+            if ((Test-Path $cachedArchive) -and (Test-Path $cachedKindFile)) {
+              Write-Host "[prepared-cache] hit: reusing $((Get-Item $cachedArchive).Length) bytes, skipping download"
+              New-Item -ItemType HardLink -Path $archive -Target $cachedArchive -ErrorAction SilentlyContinue | Out-Null
+              if (-not (Test-Path $archive)) { Copy-Item $cachedArchive $archive }
+              $kind = (Get-Content $cachedKindFile -Raw).Trim()
+              "PREPARED_ARCHIVE_KIND=$kind" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+            } else {
+              python win/download_prepared.py --out $archive --github-env $env:GITHUB_ENV
+              if ($LASTEXITCODE -ne 0) { throw "Downloading the prepared archive from the direct link failed (see [download] lines above)." }
+              $envFile = Get-Content $env:GITHUB_ENV
+              $kind = (($envFile | Where-Object { $_ -match '^PREPARED_ARCHIVE_KIND=' } | Select-Object -Last 1) -split '=', 2)[1]
+            }
+            $archiveBytes = (Get-Item $archive).Length
+            $cacheable = if ($archiveBytes -le 8589934592) { "1" } else { "0" }
+            "PREPARED_CACHEABLE=$cacheable" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+            Write-Host "[prepared-cache] archive $archiveBytes bytes cacheable=$cacheable (repo cache limit 10 GB total; larger archives are kept as an artifact)"
+            if ($env:PREPARED_KEEP -eq "1") {
+              # Hardlinks, so keeping the archive costs no extra disk until
+              # the extract step deletes the working name.
+              $keepDir = Join-Path $env:RUNNER_TEMP "prepared-keep"
+              New-Item -ItemType Directory -Force -Path $keepDir | Out-Null
+              $keepArchive = Join-Path $keepDir "prepared-archive"
+              if (-not (Test-Path $keepArchive)) {
+                New-Item -ItemType HardLink -Path $keepArchive -Target $archive -ErrorAction SilentlyContinue | Out-Null
+                if (-not (Test-Path $keepArchive)) { Copy-Item $archive $keepArchive }
+              }
+              Set-Content -Path (Join-Path $keepDir "prepared-archive.kind") -Value $kind -Encoding ascii
+              if ($cacheable -eq "1" -and -not (Test-Path $cachedArchive)) {
+                New-Item -ItemType Directory -Force -Path (Split-Path $cachedArchive) | Out-Null
+                New-Item -ItemType HardLink -Path $cachedArchive -Target $archive -ErrorAction SilentlyContinue | Out-Null
+                if (-not (Test-Path $cachedArchive)) { Copy-Item $archive $cachedArchive }
+                Set-Content -Path $cachedKindFile -Value $kind -Encoding ascii
+              }
+            }
           } else {
             gh release download "$env:PREPARED_TAG" --repo WavyKisuke/Ports --pattern "Universal-Game-build.tar.zst.part-*" --dir $download
             $parts = Get-ChildItem $download -Filter "Universal-Game-build.tar.zst.part-*" | Sort-Object Name
@@ -362,6 +445,34 @@ jobs:
       # metal.exe/metallib.exe and SDK, and every cached library is keyed by
       # compiler identity + MSL (dmsh_mtlcache) and the CAS fingerprint, so a
       # cross-OS entry that does not match simply misses and recompiles.
+
+      - name: Save prepared archive cache
+        if: inputs.prepared_build_url != '' && (matrix.shard == 0 && inputs.reuse_prepared_run_id == '') && steps.prepared-cache.outputs.cache-hit != 'true' && env.PREPARED_CACHEABLE == '1'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          enableCrossOsArchive: true
+          path: ${{ runner.temp }}/prepared-cache
+          key: prepared-v1-${{ inputs.title_id }}-${{ steps.prepared-cache-key.outputs.hash }}
+
+      - name: Upload kept prepared archive artifact
+        if: inputs.prepared_build_url != '' && (matrix.shard == 0 && inputs.reuse_prepared_run_id == '') && env.PREPARED_CACHEABLE == '0'
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: prepared-archive-${{ inputs.title_id }}
+          path: |
+            ${{ runner.temp }}/prepared-keep/prepared-archive
+            ${{ runner.temp }}/prepared-keep/prepared-archive.kind
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: ignore
+
+      - name: Drop kept prepared archive copy
+        if: always() && inputs.prepared_build_url != '' && (matrix.shard == 0 && inputs.reuse_prepared_run_id == '')
+        shell: pwsh
+        run: |
+          Remove-Item -LiteralPath (Join-Path $env:RUNNER_TEMP "prepared-keep") -Recurse -Force -ErrorAction SilentlyContinue
       - name: Restore compiled shader cache
         id: shader-cache
         uses: actions/cache/restore@v4
@@ -637,10 +748,54 @@ jobs:
           rm -f "$XIP_FILE" "$METAL_INSTALLER"
           df -h
 
+      # Prepared-archive reuse: the direct-link archive is downloaded once
+      # and kept for later jobs/runs instead of re-downloading it in every
+      # shard + final job. Two stores, because the repo-wide Actions cache
+      # limit is 10 GB TOTAL (shared with the shader caches, LRU-evicted):
+      #  - archives <= 8 GiB: actions/cache, key = sha256(prepared URL),
+      #    cross-OS, restored before download and saved after by the keeper
+      #    job only (shard 0, or the build job when there are no shards).
+      #  - larger archives (e.g. a 19 GiB .7z, which can never fit the
+      #    cache): the keeper uploads a prepared-archive-<title> artifact
+      #    (7-day retention); dispatch later runs with
+      #    reuse_prepared_run_id=<that run> + the same URL to pull the
+      #    archive from GitHub instead of the slow host. Within one run
+      #    the other shards still download in parallel (they cannot wait
+      #    on shard 0 without serialising the matrix), but every rerun
+      #    after the first keeper upload skips the host entirely.
+      - name: Prepared archive cache key
+        id: prepared-cache-key
+        if: inputs.prepared_build_url != '' && inputs.reuse_prepared_run_id == ''
+        shell: bash
+        env:
+          PREPARED_URL: ${{ inputs.prepared_build_url }}
+        run: |
+          HASH=$(printf %s "$PREPARED_URL" | sha256sum | cut -d' ' -f1)
+          echo "hash=$HASH" >> "$GITHUB_OUTPUT"
+
+      - name: Restore prepared archive cache
+        id: prepared-cache
+        if: inputs.prepared_build_url != '' && inputs.reuse_prepared_run_id == ''
+        uses: actions/cache/restore@v4
+        with:
+          enableCrossOsArchive: true
+          path: ${{ runner.temp }}/prepared-cache
+          key: prepared-v1-${{ inputs.title_id }}-${{ steps.prepared-cache-key.outputs.hash }}
+
+      - name: Download kept prepared archive artifact
+        if: inputs.reuse_prepared_run_id != ''
+        uses: actions/download-artifact@v4
+        with:
+          name: prepared-archive-${{ inputs.title_id }}
+          path: ${{ runner.temp }}/prepared-cache
+          run-id: ${{ inputs.reuse_prepared_run_id }}
+          github-token: ${{ github.token }}
+
       - name: Download and stage prepared game build
         shell: bash
         env:
           PREPARED_URL: ${{ inputs.prepared_build_url }}
+          PREPARED_KEEP: ${{ (matrix.shard == 0 && inputs.runner == 'linux' && inputs.reuse_prepared_run_id == '') && '1' || '0' }}
           PREPARED_ARCHIVE_PASSWORD: ${{ inputs.prepared_archive_password || secrets.PREPARED_ARCHIVE_PASSWORD }}
         run: |
           set -euo pipefail
@@ -653,9 +808,36 @@ jobs:
           if [ -n "${PREPARED_URL:-}" ]; then
             # Direct link (or Drive share link): one archive file, kind
             # sniffed from magic bytes; the URL itself is never logged.
+            # A cache/artifact hit in prepared-cache skips the download.
             ARCHIVE="$DOWNLOAD_DIR/prepared-archive"
-            python3 win/download_prepared.py --out "$ARCHIVE" --github-env "$GITHUB_ENV"
-            KIND=$(grep '^PREPARED_ARCHIVE_KIND=' "$GITHUB_ENV" | tail -n 1 | cut -d= -f2)
+            CACHED_ARCHIVE="$RUNNER_TEMP/prepared-cache/prepared-archive"
+            CACHED_KIND_FILE="$RUNNER_TEMP/prepared-cache/prepared-archive.kind"
+            if [ -f "$CACHED_ARCHIVE" ] && [ -f "$CACHED_KIND_FILE" ]; then
+              echo "[prepared-cache] hit: reusing $(stat -c%s "$CACHED_ARCHIVE" 2>/dev/null || stat -f%z "$CACHED_ARCHIVE") bytes, skipping download"
+              ln "$CACHED_ARCHIVE" "$ARCHIVE" 2>/dev/null || cp "$CACHED_ARCHIVE" "$ARCHIVE"
+              KIND=$(tr -d '[:space:]' < "$CACHED_KIND_FILE")
+              echo "PREPARED_ARCHIVE_KIND=$KIND" >> "$GITHUB_ENV"
+            else
+              python3 win/download_prepared.py --out "$ARCHIVE" --github-env "$GITHUB_ENV"
+              KIND=$(grep '^PREPARED_ARCHIVE_KIND=' "$GITHUB_ENV" | tail -n 1 | cut -d= -f2)
+            fi
+            ARCHIVE_BYTES=$(stat -c%s "$ARCHIVE" 2>/dev/null || stat -f%z "$ARCHIVE")
+            if [ "$ARCHIVE_BYTES" -le 8589934592 ]; then CACHEABLE=1; else CACHEABLE=0; fi
+            echo "PREPARED_CACHEABLE=$CACHEABLE" >> "$GITHUB_ENV"
+            echo "[prepared-cache] archive $ARCHIVE_BYTES bytes cacheable=$CACHEABLE (repo cache limit 10 GB total; larger archives are kept as an artifact)"
+            if [ "${PREPARED_KEEP:-0}" = "1" ]; then
+              # Hardlinks, so keeping the archive costs no extra disk until
+              # the extract step deletes the working name.
+              KEEP_DIR="$RUNNER_TEMP/prepared-keep"
+              mkdir -p "$KEEP_DIR"
+              [ -f "$KEEP_DIR/prepared-archive" ] || ln "$ARCHIVE" "$KEEP_DIR/prepared-archive" 2>/dev/null || cp "$ARCHIVE" "$KEEP_DIR/prepared-archive"
+              printf '%s\n' "$KIND" > "$KEEP_DIR/prepared-archive.kind"
+              if [ "$CACHEABLE" = "1" ] && [ ! -f "$CACHED_ARCHIVE" ]; then
+                mkdir -p "$(dirname "$CACHED_ARCHIVE")"
+                ln "$ARCHIVE" "$CACHED_ARCHIVE" 2>/dev/null || cp "$ARCHIVE" "$CACHED_ARCHIVE"
+                printf '%s\n' "$KIND" > "$CACHED_KIND_FILE"
+              fi
+            fi
           else
             gh release download "$PREPARED_TAG" --repo WavyKisuke/Ports \
               --pattern "Universal-Game-build.tar.zst.part-*" \
@@ -712,6 +894,33 @@ jobs:
       # metal.exe/metallib.exe and SDK, and every cached library is keyed by
       # compiler identity + MSL (dmsh_mtlcache) and the CAS fingerprint, so a
       # cross-OS entry that does not match simply misses and recompiles.
+
+      - name: Save prepared archive cache
+        if: inputs.prepared_build_url != '' && (matrix.shard == 0 && inputs.runner == 'linux' && inputs.reuse_prepared_run_id == '') && steps.prepared-cache.outputs.cache-hit != 'true' && env.PREPARED_CACHEABLE == '1'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          enableCrossOsArchive: true
+          path: ${{ runner.temp }}/prepared-cache
+          key: prepared-v1-${{ inputs.title_id }}-${{ steps.prepared-cache-key.outputs.hash }}
+
+      - name: Upload kept prepared archive artifact
+        if: inputs.prepared_build_url != '' && (matrix.shard == 0 && inputs.runner == 'linux' && inputs.reuse_prepared_run_id == '') && env.PREPARED_CACHEABLE == '0'
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: prepared-archive-${{ inputs.title_id }}
+          path: |
+            ${{ runner.temp }}/prepared-keep/prepared-archive
+            ${{ runner.temp }}/prepared-keep/prepared-archive.kind
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: ignore
+
+      - name: Drop kept prepared archive copy
+        if: always() && inputs.prepared_build_url != '' && (matrix.shard == 0 && inputs.runner == 'linux' && inputs.reuse_prepared_run_id == '')
+        shell: bash
+        run: rm -rf "$RUNNER_TEMP/prepared-keep"
       - name: Restore compiled shader cache
         id: shader-cache
         uses: actions/cache/restore@v4
@@ -982,10 +1191,56 @@ jobs:
           Remove-Item $xip -Force
           python win/doctor.py
 
+      # Prepared-archive reuse: the direct-link archive is downloaded once
+      # and kept for later jobs/runs instead of re-downloading it in every
+      # shard + final job. Two stores, because the repo-wide Actions cache
+      # limit is 10 GB TOTAL (shared with the shader caches, LRU-evicted):
+      #  - archives <= 8 GiB: actions/cache, key = sha256(prepared URL),
+      #    cross-OS, restored before download and saved after by the keeper
+      #    job only (shard 0, or the build job when there are no shards).
+      #  - larger archives (e.g. a 19 GiB .7z, which can never fit the
+      #    cache): the keeper uploads a prepared-archive-<title> artifact
+      #    (7-day retention); dispatch later runs with
+      #    reuse_prepared_run_id=<that run> + the same URL to pull the
+      #    archive from GitHub instead of the slow host. Within one run
+      #    the other shards still download in parallel (they cannot wait
+      #    on shard 0 without serialising the matrix), but every rerun
+      #    after the first keeper upload skips the host entirely.
+      - name: Prepared archive cache key
+        id: prepared-cache-key
+        if: inputs.prepared_build_url != '' && inputs.reuse_prepared_run_id == ''
+        shell: pwsh
+        env:
+          PREPARED_URL: ${{ inputs.prepared_build_url }}
+        run: |
+          $sha = [System.Security.Cryptography.SHA256]::Create()
+          $hash = -join ($sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($env:PREPARED_URL)) | ForEach-Object { $_.ToString('x2') })
+          "hash=$hash" | Out-File $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Restore prepared archive cache
+        id: prepared-cache
+        if: inputs.prepared_build_url != '' && inputs.reuse_prepared_run_id == ''
+        uses: actions/cache/restore@v4
+        with:
+          enableCrossOsArchive: true
+          path: ${{ runner.temp }}/prepared-cache
+          key: prepared-v1-${{ inputs.title_id }}-${{ steps.prepared-cache-key.outputs.hash }}
+
+      - name: Download kept prepared archive artifact
+        if: inputs.reuse_prepared_run_id != '' || (inputs.prepared_build_url != '' && inputs.shards != '1' && inputs.reuse_shard_run_id == '')
+        uses: actions/download-artifact@v4
+        continue-on-error: true  # absent (small/cached archive or keeper upload failed) = fall back to cache/host download
+        with:
+          name: prepared-archive-${{ inputs.title_id }}
+          path: ${{ runner.temp }}/prepared-cache
+          run-id: ${{ inputs.reuse_prepared_run_id || github.run_id }}
+          github-token: ${{ github.token }}
+
       - name: Download and stage prepared game build
         shell: pwsh
         env:
           PREPARED_URL: ${{ inputs.prepared_build_url }}
+          PREPARED_KEEP: ${{ ((inputs.shards == '1' || inputs.reuse_shard_run_id != '') && inputs.reuse_prepared_run_id == '') && '1' || '0' }}
           PREPARED_ARCHIVE_PASSWORD: ${{ inputs.prepared_archive_password || secrets.PREPARED_ARCHIVE_PASSWORD }}
         run: |
           $download = Join-Path $env:RUNNER_TEMP "prepared"
@@ -996,11 +1251,44 @@ jobs:
           if ($env:PREPARED_URL) {
             # Direct link (or Drive share link): one archive file, kind
             # sniffed from magic bytes; the URL itself is never logged.
+            # A cache/artifact hit in prepared-cache skips the download.
             $archive = Join-Path $download "prepared-archive"
-            python win/download_prepared.py --out $archive --github-env $env:GITHUB_ENV
-            if ($LASTEXITCODE -ne 0) { throw "Downloading the prepared archive from the direct link failed (see [download] lines above)." }
-            $envFile = Get-Content $env:GITHUB_ENV
-            $kind = (($envFile | Where-Object { $_ -match '^PREPARED_ARCHIVE_KIND=' } | Select-Object -Last 1) -split '=', 2)[1]
+            $cachedArchive = Join-Path $env:RUNNER_TEMP "prepared-cache/prepared-archive"
+            $cachedKindFile = Join-Path $env:RUNNER_TEMP "prepared-cache/prepared-archive.kind"
+            if ((Test-Path $cachedArchive) -and (Test-Path $cachedKindFile)) {
+              Write-Host "[prepared-cache] hit: reusing $((Get-Item $cachedArchive).Length) bytes, skipping download"
+              New-Item -ItemType HardLink -Path $archive -Target $cachedArchive -ErrorAction SilentlyContinue | Out-Null
+              if (-not (Test-Path $archive)) { Copy-Item $cachedArchive $archive }
+              $kind = (Get-Content $cachedKindFile -Raw).Trim()
+              "PREPARED_ARCHIVE_KIND=$kind" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+            } else {
+              python win/download_prepared.py --out $archive --github-env $env:GITHUB_ENV
+              if ($LASTEXITCODE -ne 0) { throw "Downloading the prepared archive from the direct link failed (see [download] lines above)." }
+              $envFile = Get-Content $env:GITHUB_ENV
+              $kind = (($envFile | Where-Object { $_ -match '^PREPARED_ARCHIVE_KIND=' } | Select-Object -Last 1) -split '=', 2)[1]
+            }
+            $archiveBytes = (Get-Item $archive).Length
+            $cacheable = if ($archiveBytes -le 8589934592) { "1" } else { "0" }
+            "PREPARED_CACHEABLE=$cacheable" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+            Write-Host "[prepared-cache] archive $archiveBytes bytes cacheable=$cacheable (repo cache limit 10 GB total; larger archives are kept as an artifact)"
+            if ($env:PREPARED_KEEP -eq "1") {
+              # Hardlinks, so keeping the archive costs no extra disk until
+              # the extract step deletes the working name.
+              $keepDir = Join-Path $env:RUNNER_TEMP "prepared-keep"
+              New-Item -ItemType Directory -Force -Path $keepDir | Out-Null
+              $keepArchive = Join-Path $keepDir "prepared-archive"
+              if (-not (Test-Path $keepArchive)) {
+                New-Item -ItemType HardLink -Path $keepArchive -Target $archive -ErrorAction SilentlyContinue | Out-Null
+                if (-not (Test-Path $keepArchive)) { Copy-Item $archive $keepArchive }
+              }
+              Set-Content -Path (Join-Path $keepDir "prepared-archive.kind") -Value $kind -Encoding ascii
+              if ($cacheable -eq "1" -and -not (Test-Path $cachedArchive)) {
+                New-Item -ItemType Directory -Force -Path (Split-Path $cachedArchive) | Out-Null
+                New-Item -ItemType HardLink -Path $cachedArchive -Target $archive -ErrorAction SilentlyContinue | Out-Null
+                if (-not (Test-Path $cachedArchive)) { Copy-Item $archive $cachedArchive }
+                Set-Content -Path $cachedKindFile -Value $kind -Encoding ascii
+              }
+            }
           } else {
             gh release download "$env:PREPARED_TAG" --repo WavyKisuke/Ports --pattern "Universal-Game-build.tar.zst.part-*" --dir $download
             $parts = Get-ChildItem $download -Filter "Universal-Game-build.tar.zst.part-*" | Sort-Object Name
@@ -1061,6 +1349,34 @@ jobs:
       # metal.exe/metallib.exe and SDK, and every cached library is keyed by
       # compiler identity + MSL (dmsh_mtlcache) and the CAS fingerprint, so a
       # cross-OS entry that does not match simply misses and recompiles.
+
+      - name: Save prepared archive cache
+        if: inputs.prepared_build_url != '' && ((inputs.shards == '1' || inputs.reuse_shard_run_id != '') && inputs.reuse_prepared_run_id == '') && steps.prepared-cache.outputs.cache-hit != 'true' && env.PREPARED_CACHEABLE == '1'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          enableCrossOsArchive: true
+          path: ${{ runner.temp }}/prepared-cache
+          key: prepared-v1-${{ inputs.title_id }}-${{ steps.prepared-cache-key.outputs.hash }}
+
+      - name: Upload kept prepared archive artifact
+        if: inputs.prepared_build_url != '' && ((inputs.shards == '1' || inputs.reuse_shard_run_id != '') && inputs.reuse_prepared_run_id == '') && env.PREPARED_CACHEABLE == '0'
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: prepared-archive-${{ inputs.title_id }}
+          path: |
+            ${{ runner.temp }}/prepared-keep/prepared-archive
+            ${{ runner.temp }}/prepared-keep/prepared-archive.kind
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: ignore
+
+      - name: Drop kept prepared archive copy
+        if: always() && inputs.prepared_build_url != '' && ((inputs.shards == '1' || inputs.reuse_shard_run_id != '') && inputs.reuse_prepared_run_id == '')
+        shell: pwsh
+        run: |
+          Remove-Item -LiteralPath (Join-Path $env:RUNNER_TEMP "prepared-keep") -Recurse -Force -ErrorAction SilentlyContinue
       - name: Restore compiled shader cache
         id: shader-cache
         uses: actions/cache/restore@v4
@@ -1420,10 +1736,55 @@ jobs:
           rm -f "$XIP_FILE" "$METAL_INSTALLER"
           df -h
 
+      # Prepared-archive reuse: the direct-link archive is downloaded once
+      # and kept for later jobs/runs instead of re-downloading it in every
+      # shard + final job. Two stores, because the repo-wide Actions cache
+      # limit is 10 GB TOTAL (shared with the shader caches, LRU-evicted):
+      #  - archives <= 8 GiB: actions/cache, key = sha256(prepared URL),
+      #    cross-OS, restored before download and saved after by the keeper
+      #    job only (shard 0, or the build job when there are no shards).
+      #  - larger archives (e.g. a 19 GiB .7z, which can never fit the
+      #    cache): the keeper uploads a prepared-archive-<title> artifact
+      #    (7-day retention); dispatch later runs with
+      #    reuse_prepared_run_id=<that run> + the same URL to pull the
+      #    archive from GitHub instead of the slow host. Within one run
+      #    the other shards still download in parallel (they cannot wait
+      #    on shard 0 without serialising the matrix), but every rerun
+      #    after the first keeper upload skips the host entirely.
+      - name: Prepared archive cache key
+        id: prepared-cache-key
+        if: inputs.prepared_build_url != '' && inputs.reuse_prepared_run_id == ''
+        shell: bash
+        env:
+          PREPARED_URL: ${{ inputs.prepared_build_url }}
+        run: |
+          HASH=$(printf %s "$PREPARED_URL" | sha256sum | cut -d' ' -f1)
+          echo "hash=$HASH" >> "$GITHUB_OUTPUT"
+
+      - name: Restore prepared archive cache
+        id: prepared-cache
+        if: inputs.prepared_build_url != '' && inputs.reuse_prepared_run_id == ''
+        uses: actions/cache/restore@v4
+        with:
+          enableCrossOsArchive: true
+          path: ${{ runner.temp }}/prepared-cache
+          key: prepared-v1-${{ inputs.title_id }}-${{ steps.prepared-cache-key.outputs.hash }}
+
+      - name: Download kept prepared archive artifact
+        if: inputs.reuse_prepared_run_id != '' || (inputs.prepared_build_url != '' && inputs.shards != '1' && inputs.reuse_shard_run_id == '')
+        uses: actions/download-artifact@v4
+        continue-on-error: true  # absent (small/cached archive or keeper upload failed) = fall back to cache/host download
+        with:
+          name: prepared-archive-${{ inputs.title_id }}
+          path: ${{ runner.temp }}/prepared-cache
+          run-id: ${{ inputs.reuse_prepared_run_id || github.run_id }}
+          github-token: ${{ github.token }}
+
       - name: Download and stage prepared game build
         shell: bash
         env:
           PREPARED_URL: ${{ inputs.prepared_build_url }}
+          PREPARED_KEEP: ${{ ((inputs.shards == '1' || inputs.reuse_shard_run_id != '') && inputs.runner == 'linux' && inputs.reuse_prepared_run_id == '') && '1' || '0' }}
           PREPARED_ARCHIVE_PASSWORD: ${{ inputs.prepared_archive_password || secrets.PREPARED_ARCHIVE_PASSWORD }}
         run: |
           set -euo pipefail
@@ -1436,9 +1797,36 @@ jobs:
           if [ -n "${PREPARED_URL:-}" ]; then
             # Direct link (or Drive share link): one archive file, kind
             # sniffed from magic bytes; the URL itself is never logged.
+            # A cache/artifact hit in prepared-cache skips the download.
             ARCHIVE="$DOWNLOAD_DIR/prepared-archive"
-            python3 win/download_prepared.py --out "$ARCHIVE" --github-env "$GITHUB_ENV"
-            KIND=$(grep '^PREPARED_ARCHIVE_KIND=' "$GITHUB_ENV" | tail -n 1 | cut -d= -f2)
+            CACHED_ARCHIVE="$RUNNER_TEMP/prepared-cache/prepared-archive"
+            CACHED_KIND_FILE="$RUNNER_TEMP/prepared-cache/prepared-archive.kind"
+            if [ -f "$CACHED_ARCHIVE" ] && [ -f "$CACHED_KIND_FILE" ]; then
+              echo "[prepared-cache] hit: reusing $(stat -c%s "$CACHED_ARCHIVE" 2>/dev/null || stat -f%z "$CACHED_ARCHIVE") bytes, skipping download"
+              ln "$CACHED_ARCHIVE" "$ARCHIVE" 2>/dev/null || cp "$CACHED_ARCHIVE" "$ARCHIVE"
+              KIND=$(tr -d '[:space:]' < "$CACHED_KIND_FILE")
+              echo "PREPARED_ARCHIVE_KIND=$KIND" >> "$GITHUB_ENV"
+            else
+              python3 win/download_prepared.py --out "$ARCHIVE" --github-env "$GITHUB_ENV"
+              KIND=$(grep '^PREPARED_ARCHIVE_KIND=' "$GITHUB_ENV" | tail -n 1 | cut -d= -f2)
+            fi
+            ARCHIVE_BYTES=$(stat -c%s "$ARCHIVE" 2>/dev/null || stat -f%z "$ARCHIVE")
+            if [ "$ARCHIVE_BYTES" -le 8589934592 ]; then CACHEABLE=1; else CACHEABLE=0; fi
+            echo "PREPARED_CACHEABLE=$CACHEABLE" >> "$GITHUB_ENV"
+            echo "[prepared-cache] archive $ARCHIVE_BYTES bytes cacheable=$CACHEABLE (repo cache limit 10 GB total; larger archives are kept as an artifact)"
+            if [ "${PREPARED_KEEP:-0}" = "1" ]; then
+              # Hardlinks, so keeping the archive costs no extra disk until
+              # the extract step deletes the working name.
+              KEEP_DIR="$RUNNER_TEMP/prepared-keep"
+              mkdir -p "$KEEP_DIR"
+              [ -f "$KEEP_DIR/prepared-archive" ] || ln "$ARCHIVE" "$KEEP_DIR/prepared-archive" 2>/dev/null || cp "$ARCHIVE" "$KEEP_DIR/prepared-archive"
+              printf '%s\n' "$KIND" > "$KEEP_DIR/prepared-archive.kind"
+              if [ "$CACHEABLE" = "1" ] && [ ! -f "$CACHED_ARCHIVE" ]; then
+                mkdir -p "$(dirname "$CACHED_ARCHIVE")"
+                ln "$ARCHIVE" "$CACHED_ARCHIVE" 2>/dev/null || cp "$ARCHIVE" "$CACHED_ARCHIVE"
+                printf '%s\n' "$KIND" > "$CACHED_KIND_FILE"
+              fi
+            fi
           else
             gh release download "$PREPARED_TAG" --repo WavyKisuke/Ports \
               --pattern "Universal-Game-build.tar.zst.part-*" \
@@ -1495,6 +1883,33 @@ jobs:
       # metal.exe/metallib.exe and SDK, and every cached library is keyed by
       # compiler identity + MSL (dmsh_mtlcache) and the CAS fingerprint, so a
       # cross-OS entry that does not match simply misses and recompiles.
+
+      - name: Save prepared archive cache
+        if: inputs.prepared_build_url != '' && ((inputs.shards == '1' || inputs.reuse_shard_run_id != '') && inputs.runner == 'linux' && inputs.reuse_prepared_run_id == '') && steps.prepared-cache.outputs.cache-hit != 'true' && env.PREPARED_CACHEABLE == '1'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          enableCrossOsArchive: true
+          path: ${{ runner.temp }}/prepared-cache
+          key: prepared-v1-${{ inputs.title_id }}-${{ steps.prepared-cache-key.outputs.hash }}
+
+      - name: Upload kept prepared archive artifact
+        if: inputs.prepared_build_url != '' && ((inputs.shards == '1' || inputs.reuse_shard_run_id != '') && inputs.runner == 'linux' && inputs.reuse_prepared_run_id == '') && env.PREPARED_CACHEABLE == '0'
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: prepared-archive-${{ inputs.title_id }}
+          path: |
+            ${{ runner.temp }}/prepared-keep/prepared-archive
+            ${{ runner.temp }}/prepared-keep/prepared-archive.kind
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: ignore
+
+      - name: Drop kept prepared archive copy
+        if: always() && inputs.prepared_build_url != '' && ((inputs.shards == '1' || inputs.reuse_shard_run_id != '') && inputs.runner == 'linux' && inputs.reuse_prepared_run_id == '')
+        shell: bash
+        run: rm -rf "$RUNNER_TEMP/prepared-keep"
       - name: Restore compiled shader cache
         id: shader-cache
         uses: actions/cache/restore@v4
