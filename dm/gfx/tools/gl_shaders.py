@@ -730,7 +730,26 @@ def metallib(msls, out, sdk, extra):
         return a
     with cf.ThreadPoolExecutor(os.cpu_count()) as ex: airs = list(ex.map(comp, msls))
     lib = os.path.join(out, 'gl_shaders.metallib')
-    subprocess.run(['xcrun', '-sdk', sdk, 'metallib', *airs, '-o', lib], check=True)
+    # Windows caps a command line at 32,767 chars (WinError 206): 664 Naruto GL shaders as absolute
+    # paths overflow it. Link with paths relative to their common folder, in chunks whose joined
+    # length stays under a safe budget; chunk libraries are then merged into the one library the
+    # host loads (hle_gl.m gl_shaders.metallib).
+    base = os.path.commonpath([os.path.dirname(x) for x in airs]) if airs else out
+    rel = [os.path.relpath(x, base) for x in airs]
+    chunks, cur, size = [], [], 0
+    for r in rel:
+        if cur and size + len(r) + 1 > 24000: chunks.append(cur); cur, size = [], 0
+        cur.append(r); size += len(r) + 1
+    if cur or not chunks: chunks.append(cur)
+    if len(chunks) == 1:
+        subprocess.run(['xcrun', '-sdk', sdk, 'metallib', *chunks[0], '-o', os.path.abspath(lib)], check=True, cwd=base)
+    else:
+        parts = []
+        for i, chunk in enumerate(chunks):
+            part = f'gl_shaders.part{i}.metallib'
+            subprocess.run(['xcrun', '-sdk', sdk, 'metallib', *chunk, '-o', part], check=True, cwd=base)
+            parts.append(part)
+        subprocess.run(['xcrun', '-sdk', sdk, 'metallib', *parts, '-o', os.path.abspath(lib)], check=True, cwd=base)
     return lib
 
 def capture_shader(stage, path, out):
