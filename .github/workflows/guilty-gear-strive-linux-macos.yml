@@ -52,7 +52,11 @@ jobs:
             "$HOME/Library/Caches/org.swift.swiftpm" \
             "$HOME/Library/Caches/Homebrew" \
             "$HOME/Library/Caches/pip" \
-            "/usr/local/lib/android"
+            "/usr/local/lib/android" \
+            "/Library/Developer/CoreSimulator" \
+            "$HOME/.dotnet" "$HOME/.nuget" "$HOME/.gradle" "$HOME/.m2" \
+            "/usr/local/share/dotnet" "/opt/hostedtoolcache" \
+            "$HOME/Library/Android" "$HOME/.android"
 
           brew cleanup -s || true
           df -h "$RUNNER_TEMP"
