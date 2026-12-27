@@ -11,7 +11,7 @@ anything else can echo it.
 
 Supported links:
 - any direct https URL serving one archive file
-  (.tar.zst / .tar / .tar.gz / .zip; the kind is sniffed from magic
+  (.tar.zst / .tar / .tar.gz / .zip / .7z; the kind is sniffed from magic
   bytes, so extension-less links work too)
 - Google Drive share links (drive.google.com/file/d/<id>/...,
   drive.google.com/open?id=<id>, .../uc?id=<id>): rewritten to the
@@ -21,7 +21,7 @@ Supported links:
   download quota can still refuse very popular/large files.
 
 Writes PREPARED_ARCHIVE (path) and PREPARED_ARCHIVE_KIND
-(tar.zst|tar|tar.gz|zip) to --github-env, or stdout as KEY=VALUE.
+(tar.zst|tar|tar.gz|zip|7z) to --github-env, or stdout as KEY=VALUE.
 Exit 0 on success, 1 on a download/validation error.
 """
 import argparse
@@ -123,6 +123,8 @@ def sniff_kind(head):
     """Archive kind from magic bytes (head = first >=512 bytes)."""
     if head[:4] == bytes((0x28, 0xB5, 0x2F, 0xFD)):
         return "tar.zst"
+    if head[:6] == bytes((0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C)):
+        return "7z"
     if head[:4] in (bytes((0x50, 0x4B, 0x03, 0x04)),
                     bytes((0x50, 0x4B, 0x05, 0x06)),
                     bytes((0x50, 0x4B, 0x07, 0x08))):
@@ -194,7 +196,7 @@ def download(url, dest):
             if kind is None:
                 raise DownloadError(
                     f"download from {host} is not a .tar.zst/.tar/.tar.gz/"
-                    f".zip archive (unrecognised magic bytes, "
+                    f".zip/.7z archive (unrecognised magic bytes, "
                     f"content-type={ctype or 'none'}). Split "
                     ".part-* archives are not supported over a link; "
                     "upload one archive file.")
