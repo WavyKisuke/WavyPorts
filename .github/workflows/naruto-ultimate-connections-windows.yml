@@ -1,0 +1,540 @@
+name: Naruto Ultimate Ninja Storm Connections - Windows IPA + RomFS IMG
+# Windows twin of naruto-ultimate-connections-base-ipa-img.yml (macOS xcode-27):
+# same Drive base+update(100 parts)+DLC staging, same A14-A16 BC exact env,
+# same split IPA + RomFS.img. win/build_ipa_windows.py runs the same
+# build_ipa_from_nsp.py pipeline; Naruto's secondary OpenGL shaders are
+# extracted offline from RomFS/main (DM_NVN_GL_CAPTURE=1, no Mac host boot),
+# so no Mac-only step is needed. Bundle ID is org.nxnativewindows.<title>
+# (separate container from the Mac IPA: RomFS.img must be imported there).
+# shards>1: each shard runner re-downloads/re-extracts the Drive packages
+# (Drive/time cost x shards) to compile a disjoint NVN shader subset; the
+# final job merges shader/cache+ios and packs. shards=1: single job.
+on:
+  workflow_dispatch:
+    inputs:
+      bc_mode:
+        description: "A14-A16 BC textures: exact RGBA8 (default) or ASTC 4x4"
+        type: choice
+        options: [exact, astc]
+        default: exact
+      shards:
+        description: "Shader compile shards (parallel Windows runners; 1 = single job)"
+        type: choice
+        options: ["1", "2", "4", "8"]
+        default: "4"
+      output_mode:
+        description: "Artifacts to keep"
+        type: choice
+        options: [both, ipa-only, img-only]
+        default: both
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: naruto-ultimate-connections-windows
+  cancel-in-progress: false
+jobs:
+  shard-windows:
+    name: Shader shard Windows ${{ matrix.shard }}/${{ inputs.shards }}
+    if: inputs.shards != '1'
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(inputs.shards == '2' && '[0,1]' || inputs.shards == '4' && '[0,1,2,3]' || inputs.shards == '8' && '[0,1,2,3,4,5,6,7]' || '[0]') }}
+    runs-on: windows-2025
+    timeout-minutes: 360
+    env:
+      PYTHONUTF8: "1"
+      PYTHONIOENCODING: "utf-8"
+      GH_TOKEN: ${{ secrets.HINOKAMI_STORAGE_TOKEN || secrets.PORTS_TOKEN }}
+      PROD_KEYS_CONTENT: ${{ secrets.PROD_KEYS }}
+      GAME_TITLE_ID: "01005A20190A6000"
+      GOOGLE_DRIVE_FOLDER_ID: "1MW2bFVdxf0IGrzWESEWr5JzW-M_KUCY4"
+      NARUTO_UPDATE_DRIVE_FOLDER_ID: "11G3VO2f9zF4atuGy0SEemWh40wT-AZa9"
+      PYTHONUNBUFFERED: "1"
+      DM_GL_BC_FALLBACK: "auto"
+      DM_NVN_BC_ALIAS: "1"
+      DMSH_TARGETS: "ios"
+      DM_NVN_GL_CAPTURE: "1"
+      DM_DELETE_PACKAGES_AFTER_EXTRACTION: "1"
+      DM_DELETE_PACKAGES_BEFORE_IPA: "1"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          lfs: true
+          persist-credentials: false
+      - name: Validate required secrets
+        shell: pwsh
+        env:
+          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
+        run: |
+          if (-not $env:GH_TOKEN) { throw "Missing HINOKAMI_STORAGE_TOKEN/PORTS_TOKEN (Apple tools release)." }
+          if (-not $env:PROD_KEYS_CONTENT) { throw "Missing PROD_KEYS secret." }
+          if (-not $env:GOOGLE_SERVICE_ACCOUNT_JSON) { throw "Missing GOOGLE_SERVICE_ACCOUNT_JSON secret." }
+      - name: Free Windows runner disk space
+        shell: pwsh
+        run: |
+          Get-PSDrive -Name C | Format-List
+          foreach ($p in @(
+            "C:\hostedtoolcache\windows\Python",
+            "C:\Program Files\Microsoft Visual Studio\Shared\Anaconda3_2024.10",
+            "C:\Program Files\Microsoft Visual Studio\Shared\Anaconda3_2023.09",
+            "C:\Program Files\Android",
+            "C:\Program Files\Docker"
+          )) {
+            if (Test-Path $p) { Remove-Item $p -Recurse -Force -ErrorAction SilentlyContinue }
+          }
+          choco install 7zip llvm -y --no-progress
+          Get-PSDrive -Name C | Format-List
+
+      - name: Set up Python and .NET
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Install Python build dependencies
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install google-api-python-client google-auth lz4 "capstone>=5,<6" fonttools pillow unicorn zbic nsz cryptography "backports.zstd; python_version < '3.14'"
+
+      # WavyPorts ships only the Mac NativeAOT translator apphost; the
+      # Windows/Linux driver runs the same source as a .NET DLL, so build
+      # it here (framework-dependent, stamped with the in-repo source
+      # digest the chain lock checks) instead of committing stale DLLs.
+      - name: Build shader translator DLLs
+        shell: pwsh
+        run: |
+          $sha = python dm/gfx/tools/dmsh_chain.py --xlate-source-sha
+          if ($LASTEXITCODE -ne 0 -or -not $sha) { throw "Could not compute the dmsh_xlate source digest." }
+          dotnet publish dm/gfx/tools/dmsh_xlate/dmsh_xlate.csproj -c Release -p:PublishAot=false -p:UseAppHost=false "-p:XlateSourceSha=$sha" -o dm/gfx/tools/dmsh_xlate_bin --nologo
+          if ($LASTEXITCODE -ne 0) { throw "Building the shader translator DLLs failed." }
+          if (-not (Test-Path dm/gfx/tools/dmsh_xlate_bin/dmsh_xlate.dll)) { throw "dmsh_xlate.dll was not produced." }
+          $embedded = dotnet dm/gfx/tools/dmsh_xlate_bin/dmsh_xlate.dll --source-sha
+          if ($embedded -ne $sha) { throw "Translator source digest $embedded does not match in-repo $sha." }
+          Write-Host "dmsh_xlate.dll built from in-repo source $sha"
+
+      - name: Download Apple tools from Ports Tools release
+        shell: pwsh
+        run: |
+          $tools = Join-Path $env:RUNNER_TEMP "nxw-tools"
+          $downloads = Join-Path $env:RUNNER_TEMP "nxw-downloads"
+          $sdkOut = Join-Path $env:GITHUB_WORKSPACE "win/sdk/out"
+          New-Item -ItemType Directory -Force -Path $tools,$downloads,$sdkOut | Out-Null
+
+          $zstdZip = Join-Path $downloads "zstd-windows.zip"
+          gh release download --repo facebook/zstd --pattern "*win64.zip" --dir $downloads
+          $zstdArchive = Get-ChildItem $downloads -Filter "*win64.zip" | Select-Object -First 1
+          if (-not $zstdArchive) { throw "Could not download the official Windows zstd release archive." }
+          $zstdOut = Join-Path $tools "zstd"
+          New-Item -ItemType Directory -Force -Path $zstdOut | Out-Null
+          7z x $zstdArchive.FullName "-o$zstdOut" -y | Out-Host
+          $zstdExe = Get-ChildItem $zstdOut -Filter "zstd.exe" -File -Recurse | Select-Object -First 1
+          if (-not $zstdExe) { throw "The official zstd archive did not contain zstd.exe." }
+          $zstdExe.DirectoryName | Out-File $env:GITHUB_PATH -Append -Encoding utf8
+
+          gh release download Tools --repo WavyKisuke/Ports --pattern "Metal_Developer_Tools6.2Windows.exe" --pattern "Xcode_27.3.xip" --dir $downloads
+          $metalInstaller = Join-Path $downloads "Metal_Developer_Tools6.2Windows.exe"
+          $xip = Join-Path $downloads "Xcode_27.3.xip"
+          if (-not (Test-Path $metalInstaller)) { throw "Metal Developer Tools 6.2 asset was not downloaded from Ports/Tools." }
+          if (-not (Test-Path $xip)) { throw "Xcode 27.3 XIP asset was not downloaded from Ports/Tools." }
+
+          $metalOut = Join-Path $tools "metal-package"
+          New-Item -ItemType Directory -Force -Path $metalOut | Out-Null
+          7z x $metalInstaller "-o$metalOut" -y | Out-Host
+          $metalExe = Get-ChildItem $metalOut -Filter "metal.exe" -File -Recurse | Select-Object -First 1
+          $metallibExe = Get-ChildItem $metalOut -Filter "metallib.exe" -File -Recurse | Select-Object -First 1
+          if (-not $metalExe -or -not $metallibExe) {
+            throw "Could not unpack metal.exe and metallib.exe from the Ports Metal Developer Tools asset."
+          }
+          $metalRoot = $metalExe.Directory.Parent.FullName
+
+          python win/sdk/extract_xip.py $xip $sdkOut
+          $iosSdk = Get-ChildItem $sdkOut -Directory -Filter "iPhoneOS*.sdk" | Sort-Object Name -Descending | Select-Object -First 1
+          if (-not $iosSdk) { throw "Xcode 27.3 extraction did not produce an iPhoneOS*.sdk folder." }
+
+          # SPIRV-Cross from the pinned upstream commit (dm/gfx/tools/own_compilers.py SPIRV_COMMIT): the chain lock hashes the shipped Mac
+          # binary, which no Windows build can byte-match, so the source is pinned and --allow-other-spirv-cross lets that build through
+          $spirvCommit = "41c2648c7d1d45b9c97922af2f6ad75e26802c29"
+          $spirvSource = Join-Path $tools "SPIRV-Cross"
+          git clone --filter=blob:none --no-checkout https://github.com/KhronosGroup/SPIRV-Cross.git $spirvSource
+          git -C $spirvSource fetch --depth 1 origin $spirvCommit
+          git -C $spirvSource checkout --detach FETCH_HEAD
+          $spirvHead = git -C $spirvSource rev-parse HEAD
+          if ($spirvHead -ne $spirvCommit) { throw "SPIRV-Cross checkout is $spirvHead, not the pinned $spirvCommit." }
+          $env:SOURCE_DATE_EPOCH = git -C $spirvSource log -1 --format=%ct
+          cmake -S $spirvSource -B (Join-Path $spirvSource "build") -DCMAKE_BUILD_TYPE=Release -DSPIRV_CROSS_CLI=ON -DSPIRV_CROSS_ENABLE_TESTS=OFF -DSPIRV_CROSS_SKIP_INSTALL=ON
+          cmake --build (Join-Path $spirvSource "build") --config Release --target spirv-cross
+          $spirvExe = Get-ChildItem (Join-Path $spirvSource "build") -Filter "spirv-cross.exe" -File -Recurse | Where-Object FullName -Match "\\Release\\" | Select-Object -First 1
+          if (-not $spirvExe) { $spirvExe = Get-ChildItem (Join-Path $spirvSource "build") -Filter "spirv-cross.exe" -File -Recurse | Select-Object -First 1 }
+          if (-not $spirvExe) { throw "SPIRV-Cross CLI build did not produce spirv-cross.exe." }
+          Write-Host "spirv-cross pinned commit $spirvCommit :"
+          & $spirvExe.FullName --revision
+          & $spirvExe.FullName --version
+          "DM_SPIRV_CROSS_COMMIT=$spirvCommit" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+
+          $cfg = @{
+            llvm = (Join-Path $env:ProgramFiles "LLVM")
+            metal_tools = $metalRoot
+            ios_sdk = $iosSdk.FullName
+            spirv_cross_dir = $spirvExe.DirectoryName
+            zstd_dir = $zstdExe.DirectoryName
+            bundle_prefix = "org.nxnativewindows"
+          } | ConvertTo-Json
+          Set-Content -Path "win/toolchain.json" -Value $cfg -Encoding utf8
+          Remove-Item $xip -Force
+          python win/doctor.py
+      - name: Write prod.keys and A14-A16 BC env file
+        shell: pwsh
+        env:
+          BC_MODE: ${{ inputs.bc_mode }}
+        run: |
+          New-Item -ItemType Directory -Force -Path (Join-Path $env:RUNNER_TEMP "naruto-input"),(Join-Path $env:RUNNER_TEMP "naruto-build"),(Join-Path $env:RUNNER_TEMP "naruto-output") | Out-Null
+          [System.IO.File]::WriteAllText((Join-Path $env:RUNNER_TEMP "naruto-input/prod.keys"), $env:PROD_KEYS_CONTENT, [System.Text.UTF8Encoding]::new($false))
+          # exact = pixel-exact RGBA8 decode on A14-A16 (default, textures untouched);
+          # astc = ASTC 4x4 same dimensions/mips, quarter memory. A17 Pro+ native BC.
+          if ($env:BC_MODE -eq "astc") { $lines=@('DM_NO_BC_ASTC=all','DM_NVN_BC_ALIAS=1','DM_GL_BC_FALLBACK=auto') }
+          else { $lines=@('DM_NO_BC_ASTC=0','DM_NO_BC_CPU=bc1-3','DM_NVN_BC_ALIAS=1','DM_GL_BC_FALLBACK=auto') }
+          $lines | Set-Content -Encoding ascii (Join-Path $env:RUNNER_TEMP "naruto-env.txt")
+          Get-Content (Join-Path $env:RUNNER_TEMP "naruto-env.txt")
+      - name: Download base, update and DLC packages from Drive
+        timeout-minutes: 150
+        shell: pwsh
+        env:
+          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
+        run: |
+          python scripts/stage_naruto_drive_inputs.py
+          if ($LASTEXITCODE -ne 0) { throw "Drive staging failed." }
+          Get-PSDrive -Name C | Format-List
+      - name: Restore compiled shader cache
+        id: shader-cache
+        uses: actions/cache/restore@v4
+        with:
+          enableCrossOsArchive: true
+          path: |
+            ${{ runner.temp }}/naruto-build/*_build/shader/cache
+            ${{ runner.temp }}/naruto-build/*_build/shader/ios
+          key: shader-Windows-01005A20190A6000-${{ hashFiles('dm/gfx/tools/dmsh_*.py', 'dm/gfx/tools/dmsh_chain.lock', 'dm/gfx/tools/own_compilers.py', 'dm/gfx/tools/shader_split.py', 'dm/gfx/tools/tool_lock.py', 'dm/gfx/tools/dmsh_xlate/Program.cs', 'dm/ios/tools/ios_metal.py', 'dm/gfx/nvn/dmsh_chain.h', 'win/merge_shader_shards.py') }}
+          restore-keys: |
+            shader-Windows-01005A20190A6000-
+            shader-macOS-01005A20190A6000-
+            shader-Linux-01005A20190A6000-
+      - name: Compile shader shard
+        shell: pwsh
+        run: |
+          python win/build_ipa_windows.py (Join-Path $env:RUNNER_TEMP "naruto-input") -k (Join-Path $env:RUNNER_TEMP "naruto-input/prod.keys") --title-id $env:GAME_TITLE_ID --platform ios --build-root (Join-Path $env:RUNNER_TEMP "naruto-build") --gpu none --allow-other-metal --allow-other-spirv-cross --romfs separate --keep-extracted --env-file (Join-Path $env:RUNNER_TEMP "naruto-env.txt") --out (Join-Path $env:RUNNER_TEMP "naruto-output/Naruto-Ultimate-Ninja-Storm-Connections-updated-with-DLC.ipa") --progress lines --shader-shard "${{ matrix.shard }}/${{ inputs.shards }}" --shaders-only
+          if ($LASTEXITCODE -ne 0) { throw "Shader shard failed." }
+      - name: Upload shader shard
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          overwrite: true
+          name: naruto-shader-shard-Windows-${{ matrix.shard }}
+          path: |
+            ${{ runner.temp }}/naruto-build/*_build/shader/cache
+            ${{ runner.temp }}/naruto-build/*_build/shader/ios
+          if-no-files-found: warn
+          compression-level: 1
+          retention-days: 1
+      - name: Upload shard diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          overwrite: true
+          name: Naruto-Windows-diagnostics-shard-${{ matrix.shard }}
+          path: |
+            ${{ runner.temp }}/naruto-build/*_build/logs/*.log
+            ${{ runner.temp }}/naruto-build/*_build/logs/*.txt
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: Clean prod.keys
+        if: always()
+        shell: pwsh
+        run: Remove-Item -Recurse -Force (Join-Path $env:RUNNER_TEMP "naruto-input") -ErrorAction SilentlyContinue
+  build-windows:
+    name: Build IPA + RomFS IMG (Windows)
+    needs: shard-windows
+    if: always() && (needs.shard-windows.result == 'success' || needs.shard-windows.result == 'skipped')
+    runs-on: windows-2025
+    timeout-minutes: 360
+    env:
+      PYTHONUTF8: "1"
+      PYTHONIOENCODING: "utf-8"
+      GH_TOKEN: ${{ secrets.HINOKAMI_STORAGE_TOKEN || secrets.PORTS_TOKEN }}
+      PROD_KEYS_CONTENT: ${{ secrets.PROD_KEYS }}
+      GAME_TITLE_ID: "01005A20190A6000"
+      GOOGLE_DRIVE_FOLDER_ID: "1MW2bFVdxf0IGrzWESEWr5JzW-M_KUCY4"
+      NARUTO_UPDATE_DRIVE_FOLDER_ID: "11G3VO2f9zF4atuGy0SEemWh40wT-AZa9"
+      PYTHONUNBUFFERED: "1"
+      DM_GL_BC_FALLBACK: "auto"
+      DM_NVN_BC_ALIAS: "1"
+      DMSH_TARGETS: "ios"
+      DM_NVN_GL_CAPTURE: "1"
+      DM_DELETE_PACKAGES_AFTER_EXTRACTION: "1"
+      DM_DELETE_PACKAGES_BEFORE_IPA: "1"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          lfs: true
+          persist-credentials: false
+      - name: Validate required secrets
+        shell: pwsh
+        env:
+          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
+        run: |
+          if (-not $env:GH_TOKEN) { throw "Missing HINOKAMI_STORAGE_TOKEN/PORTS_TOKEN (Apple tools release)." }
+          if (-not $env:PROD_KEYS_CONTENT) { throw "Missing PROD_KEYS secret." }
+          if (-not $env:GOOGLE_SERVICE_ACCOUNT_JSON) { throw "Missing GOOGLE_SERVICE_ACCOUNT_JSON secret." }
+      - name: Free Windows runner disk space
+        shell: pwsh
+        run: |
+          Get-PSDrive -Name C | Format-List
+          foreach ($p in @(
+            "C:\hostedtoolcache\windows\Python",
+            "C:\Program Files\Microsoft Visual Studio\Shared\Anaconda3_2024.10",
+            "C:\Program Files\Microsoft Visual Studio\Shared\Anaconda3_2023.09",
+            "C:\Program Files\Android",
+            "C:\Program Files\Docker"
+          )) {
+            if (Test-Path $p) { Remove-Item $p -Recurse -Force -ErrorAction SilentlyContinue }
+          }
+          choco install 7zip llvm -y --no-progress
+          Get-PSDrive -Name C | Format-List
+
+      - name: Set up Python and .NET
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Install Python build dependencies
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install google-api-python-client google-auth lz4 "capstone>=5,<6" fonttools pillow unicorn zbic nsz cryptography "backports.zstd; python_version < '3.14'"
+
+      # WavyPorts ships only the Mac NativeAOT translator apphost; the
+      # Windows/Linux driver runs the same source as a .NET DLL, so build
+      # it here (framework-dependent, stamped with the in-repo source
+      # digest the chain lock checks) instead of committing stale DLLs.
+      - name: Build shader translator DLLs
+        shell: pwsh
+        run: |
+          $sha = python dm/gfx/tools/dmsh_chain.py --xlate-source-sha
+          if ($LASTEXITCODE -ne 0 -or -not $sha) { throw "Could not compute the dmsh_xlate source digest." }
+          dotnet publish dm/gfx/tools/dmsh_xlate/dmsh_xlate.csproj -c Release -p:PublishAot=false -p:UseAppHost=false "-p:XlateSourceSha=$sha" -o dm/gfx/tools/dmsh_xlate_bin --nologo
+          if ($LASTEXITCODE -ne 0) { throw "Building the shader translator DLLs failed." }
+          if (-not (Test-Path dm/gfx/tools/dmsh_xlate_bin/dmsh_xlate.dll)) { throw "dmsh_xlate.dll was not produced." }
+          $embedded = dotnet dm/gfx/tools/dmsh_xlate_bin/dmsh_xlate.dll --source-sha
+          if ($embedded -ne $sha) { throw "Translator source digest $embedded does not match in-repo $sha." }
+          Write-Host "dmsh_xlate.dll built from in-repo source $sha"
+
+      - name: Download Apple tools from Ports Tools release
+        shell: pwsh
+        run: |
+          $tools = Join-Path $env:RUNNER_TEMP "nxw-tools"
+          $downloads = Join-Path $env:RUNNER_TEMP "nxw-downloads"
+          $sdkOut = Join-Path $env:GITHUB_WORKSPACE "win/sdk/out"
+          New-Item -ItemType Directory -Force -Path $tools,$downloads,$sdkOut | Out-Null
+
+          $zstdZip = Join-Path $downloads "zstd-windows.zip"
+          gh release download --repo facebook/zstd --pattern "*win64.zip" --dir $downloads
+          $zstdArchive = Get-ChildItem $downloads -Filter "*win64.zip" | Select-Object -First 1
+          if (-not $zstdArchive) { throw "Could not download the official Windows zstd release archive." }
+          $zstdOut = Join-Path $tools "zstd"
+          New-Item -ItemType Directory -Force -Path $zstdOut | Out-Null
+          7z x $zstdArchive.FullName "-o$zstdOut" -y | Out-Host
+          $zstdExe = Get-ChildItem $zstdOut -Filter "zstd.exe" -File -Recurse | Select-Object -First 1
+          if (-not $zstdExe) { throw "The official zstd archive did not contain zstd.exe." }
+          $zstdExe.DirectoryName | Out-File $env:GITHUB_PATH -Append -Encoding utf8
+
+          gh release download Tools --repo WavyKisuke/Ports --pattern "Metal_Developer_Tools6.2Windows.exe" --pattern "Xcode_27.3.xip" --dir $downloads
+          $metalInstaller = Join-Path $downloads "Metal_Developer_Tools6.2Windows.exe"
+          $xip = Join-Path $downloads "Xcode_27.3.xip"
+          if (-not (Test-Path $metalInstaller)) { throw "Metal Developer Tools 6.2 asset was not downloaded from Ports/Tools." }
+          if (-not (Test-Path $xip)) { throw "Xcode 27.3 XIP asset was not downloaded from Ports/Tools." }
+
+          $metalOut = Join-Path $tools "metal-package"
+          New-Item -ItemType Directory -Force -Path $metalOut | Out-Null
+          7z x $metalInstaller "-o$metalOut" -y | Out-Host
+          $metalExe = Get-ChildItem $metalOut -Filter "metal.exe" -File -Recurse | Select-Object -First 1
+          $metallibExe = Get-ChildItem $metalOut -Filter "metallib.exe" -File -Recurse | Select-Object -First 1
+          if (-not $metalExe -or -not $metallibExe) {
+            throw "Could not unpack metal.exe and metallib.exe from the Ports Metal Developer Tools asset."
+          }
+          $metalRoot = $metalExe.Directory.Parent.FullName
+
+          python win/sdk/extract_xip.py $xip $sdkOut
+          $iosSdk = Get-ChildItem $sdkOut -Directory -Filter "iPhoneOS*.sdk" | Sort-Object Name -Descending | Select-Object -First 1
+          if (-not $iosSdk) { throw "Xcode 27.3 extraction did not produce an iPhoneOS*.sdk folder." }
+
+          # SPIRV-Cross from the pinned upstream commit (dm/gfx/tools/own_compilers.py SPIRV_COMMIT): the chain lock hashes the shipped Mac
+          # binary, which no Windows build can byte-match, so the source is pinned and --allow-other-spirv-cross lets that build through
+          $spirvCommit = "41c2648c7d1d45b9c97922af2f6ad75e26802c29"
+          $spirvSource = Join-Path $tools "SPIRV-Cross"
+          git clone --filter=blob:none --no-checkout https://github.com/KhronosGroup/SPIRV-Cross.git $spirvSource
+          git -C $spirvSource fetch --depth 1 origin $spirvCommit
+          git -C $spirvSource checkout --detach FETCH_HEAD
+          $spirvHead = git -C $spirvSource rev-parse HEAD
+          if ($spirvHead -ne $spirvCommit) { throw "SPIRV-Cross checkout is $spirvHead, not the pinned $spirvCommit." }
+          $env:SOURCE_DATE_EPOCH = git -C $spirvSource log -1 --format=%ct
+          cmake -S $spirvSource -B (Join-Path $spirvSource "build") -DCMAKE_BUILD_TYPE=Release -DSPIRV_CROSS_CLI=ON -DSPIRV_CROSS_ENABLE_TESTS=OFF -DSPIRV_CROSS_SKIP_INSTALL=ON
+          cmake --build (Join-Path $spirvSource "build") --config Release --target spirv-cross
+          $spirvExe = Get-ChildItem (Join-Path $spirvSource "build") -Filter "spirv-cross.exe" -File -Recurse | Where-Object FullName -Match "\\Release\\" | Select-Object -First 1
+          if (-not $spirvExe) { $spirvExe = Get-ChildItem (Join-Path $spirvSource "build") -Filter "spirv-cross.exe" -File -Recurse | Select-Object -First 1 }
+          if (-not $spirvExe) { throw "SPIRV-Cross CLI build did not produce spirv-cross.exe." }
+          Write-Host "spirv-cross pinned commit $spirvCommit :"
+          & $spirvExe.FullName --revision
+          & $spirvExe.FullName --version
+          "DM_SPIRV_CROSS_COMMIT=$spirvCommit" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+
+          $cfg = @{
+            llvm = (Join-Path $env:ProgramFiles "LLVM")
+            metal_tools = $metalRoot
+            ios_sdk = $iosSdk.FullName
+            spirv_cross_dir = $spirvExe.DirectoryName
+            zstd_dir = $zstdExe.DirectoryName
+            bundle_prefix = "org.nxnativewindows"
+          } | ConvertTo-Json
+          Set-Content -Path "win/toolchain.json" -Value $cfg -Encoding utf8
+          Remove-Item $xip -Force
+          python win/doctor.py
+      - name: Write prod.keys and A14-A16 BC env file
+        shell: pwsh
+        env:
+          BC_MODE: ${{ inputs.bc_mode }}
+        run: |
+          New-Item -ItemType Directory -Force -Path (Join-Path $env:RUNNER_TEMP "naruto-input"),(Join-Path $env:RUNNER_TEMP "naruto-build"),(Join-Path $env:RUNNER_TEMP "naruto-output") | Out-Null
+          [System.IO.File]::WriteAllText((Join-Path $env:RUNNER_TEMP "naruto-input/prod.keys"), $env:PROD_KEYS_CONTENT, [System.Text.UTF8Encoding]::new($false))
+          # exact = pixel-exact RGBA8 decode on A14-A16 (default, textures untouched);
+          # astc = ASTC 4x4 same dimensions/mips, quarter memory. A17 Pro+ native BC.
+          if ($env:BC_MODE -eq "astc") { $lines=@('DM_NO_BC_ASTC=all','DM_NVN_BC_ALIAS=1','DM_GL_BC_FALLBACK=auto') }
+          else { $lines=@('DM_NO_BC_ASTC=0','DM_NO_BC_CPU=bc1-3','DM_NVN_BC_ALIAS=1','DM_GL_BC_FALLBACK=auto') }
+          $lines | Set-Content -Encoding ascii (Join-Path $env:RUNNER_TEMP "naruto-env.txt")
+          Get-Content (Join-Path $env:RUNNER_TEMP "naruto-env.txt")
+      - name: Download base, update and DLC packages from Drive
+        timeout-minutes: 150
+        shell: pwsh
+        env:
+          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
+        run: |
+          python scripts/stage_naruto_drive_inputs.py
+          if ($LASTEXITCODE -ne 0) { throw "Drive staging failed." }
+          Get-PSDrive -Name C | Format-List
+      - name: Restore compiled shader cache
+        id: shader-cache
+        uses: actions/cache/restore@v4
+        with:
+          enableCrossOsArchive: true
+          path: |
+            ${{ runner.temp }}/naruto-build/*_build/shader/cache
+            ${{ runner.temp }}/naruto-build/*_build/shader/ios
+          key: shader-Windows-01005A20190A6000-${{ hashFiles('dm/gfx/tools/dmsh_*.py', 'dm/gfx/tools/dmsh_chain.lock', 'dm/gfx/tools/own_compilers.py', 'dm/gfx/tools/shader_split.py', 'dm/gfx/tools/tool_lock.py', 'dm/gfx/tools/dmsh_xlate/Program.cs', 'dm/ios/tools/ios_metal.py', 'dm/gfx/nvn/dmsh_chain.h', 'win/merge_shader_shards.py') }}
+          restore-keys: |
+            shader-Windows-01005A20190A6000-
+            shader-macOS-01005A20190A6000-
+            shader-Linux-01005A20190A6000-
+      - name: Download shader shards
+        if: inputs.shards != '1'
+        uses: actions/download-artifact@v4
+        with:
+          pattern: naruto-shader-shard-Windows-*
+          path: ${{ runner.temp }}/shard-artifacts
+      - name: Merge shader shards
+        if: inputs.shards != '1'
+        shell: pwsh
+        run: |
+          $dirs = Get-ChildItem (Join-Path $env:RUNNER_TEMP "shard-artifacts") -Directory | ForEach-Object FullName
+          if ($dirs.Count -lt 1) { throw "No shader shard artifacts downloaded." }
+          $shader = Join-Path $env:RUNNER_TEMP "naruto-build/$env:GAME_TITLE_ID`_build/shader"
+          New-Item -ItemType Directory -Force -Path $shader | Out-Null
+          python win/merge_shader_shards.py $shader $dirs
+          if ($LASTEXITCODE -ne 0) { throw "Merging shader shards failed." }
+      - name: Build iPhone IPA with RomFS kept separate
+        id: build
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          python win/build_ipa_windows.py (Join-Path $env:RUNNER_TEMP "naruto-input") -k (Join-Path $env:RUNNER_TEMP "naruto-input/prod.keys") --title-id $env:GAME_TITLE_ID --platform ios --build-root (Join-Path $env:RUNNER_TEMP "naruto-build") --gpu none --allow-other-metal --allow-other-spirv-cross --romfs separate --keep-extracted --env-file (Join-Path $env:RUNNER_TEMP "naruto-env.txt") --out (Join-Path $env:RUNNER_TEMP "naruto-output/Naruto-Ultimate-Ninja-Storm-Connections-updated-with-DLC.ipa") --progress lines
+          if ($LASTEXITCODE -ne 0) { throw "IPA builder failed with exit code $LASTEXITCODE." }
+      - name: Save compiled shader cache
+        if: always() && steps.shader-cache.outcome == 'success'
+        uses: actions/cache/save@v4
+        with:
+          enableCrossOsArchive: true
+          path: |
+            ${{ runner.temp }}/naruto-build/*_build/shader/cache
+            ${{ runner.temp }}/naruto-build/*_build/shader/ios
+          key: ${{ steps.shader-cache.outputs.cache-primary-key }}${{ steps.shader-cache.outputs.cache-hit == 'true' && format('-run{0}', github.run_id) || '' }}
+      - name: Verify and collect RomFS IMG
+        id: img
+        if: always()
+        shell: pwsh
+        run: |
+          $found = Get-ChildItem (Join-Path $env:RUNNER_TEMP "naruto-build") -Recurse -Filter RomFS.img -ErrorAction SilentlyContinue |
+            Where-Object { $_.Directory.Name -match '^v(\d+)$' } |
+            Sort-Object { [int]($_.Directory.Name -replace '^v','') } -Descending | Select-Object -First 1
+          if (-not $found -or $found.Length -eq 0) { throw "RomFS.img not found" }
+          python -I dm/tools/romfs_image.py --identity $found.FullName
+          if ($LASTEXITCODE -ne 0) { throw "RomFS identity check failed." }
+          Get-FileHash $found.FullName -Algorithm SHA256 | Format-List
+          Move-Item $found.FullName (Join-Path $env:RUNNER_TEMP "naruto-output/RomFS.img") -Force
+          Get-PSDrive -Name C | Format-List
+      - name: Verify IPA
+        id: ipa
+        if: always()
+        shell: pwsh
+        run: |
+          $ipa = Join-Path $env:RUNNER_TEMP "naruto-output/Naruto-Ultimate-Ninja-Storm-Connections-updated-with-DLC.ipa"
+          if (-not (Test-Path $ipa) -or (Get-Item $ipa).Length -eq 0) { throw "IPA not found" }
+          python -c "import zipfile,sys; z=zipfile.ZipFile(sys.argv[1]); n=z.namelist(); assert any(x.endswith('/msl/gl/gl_shaders.tsv') for x in n), 'missing gl_shaders.tsv'; assert any(x.endswith('/msl/gl/gl_shaders.metallib') for x in n), 'missing gl_shaders.metallib'; print('IPA zip OK, GL shader table+library present,', len(n), 'entries')" $ipa
+          if ($LASTEXITCODE -ne 0) { throw "IPA verification failed." }
+          Get-ChildItem (Join-Path $env:RUNNER_TEMP "naruto-output") | Select-Object Name,Length | Format-Table -AutoSize
+      - name: Upload updated Naruto IPA (Windows)
+        if: always() && inputs.output_mode != 'img-only'
+        uses: actions/upload-artifact@v4
+        with:
+          overwrite: true
+          name: Naruto-Ultimate-Ninja-Storm-Connections-Windows-IPA
+          path: ${{ runner.temp }}/naruto-output/Naruto-Ultimate-Ninja-Storm-Connections-updated-with-DLC.ipa
+          if-no-files-found: warn
+          compression-level: 0
+          retention-days: 7
+      - name: Upload matching updated RomFS IMG (Windows)
+        if: always() && inputs.output_mode != 'ipa-only'
+        uses: actions/upload-artifact@v4
+        with:
+          overwrite: true
+          name: Naruto-Ultimate-Ninja-Storm-Connections-Windows-RomFS-IMG
+          path: |
+            ${{ runner.temp }}/naruto-output/RomFS.img
+            ${{ runner.temp }}/naruto-build/**/extract/v*/RomFS.img
+          if-no-files-found: warn
+          compression-level: 0
+          retention-days: 7
+      - name: Report incomplete outputs after uploads
+        if: always() && (steps.build.outcome != 'success' || steps.ipa.outcome != 'success' || steps.img.outcome != 'success')
+        shell: pwsh
+        run: throw "Naruto Windows IPA/IMG build or verification was incomplete; any valid outputs were uploaded."
+      - name: Upload diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          overwrite: true
+          name: Naruto-Windows-shader-capture-diagnostics
+          path: |
+            ${{ runner.temp }}/naruto-build/*_build/logs/*.log
+            ${{ runner.temp }}/naruto-build/*_build/logs/*.txt
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: Clean prod.keys and inputs
+        if: always()
+        shell: pwsh
+        run: Remove-Item -Recurse -Force (Join-Path $env:RUNNER_TEMP "naruto-input") -ErrorAction SilentlyContinue
