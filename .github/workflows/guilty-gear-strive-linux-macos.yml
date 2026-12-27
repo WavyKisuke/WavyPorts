@@ -1,4 +1,4 @@
-name: Guilty Gear Strive USA - IPA Only (Ground Box macOS)
+name: Guilty Gear Strive USA - IPA + RomFS (macOS)
 
 on:
   workflow_dispatch:
@@ -21,7 +21,7 @@ env:
 jobs:
   build_ipa:
     name: macOS - build iOS IPA
-    runs-on: groundbox-macos
+    runs-on: xcode-27
     timeout-minutes: 360
 
     steps:
@@ -52,7 +52,11 @@ jobs:
             "$HOME/Library/Caches/org.swift.swiftpm" \
             "$HOME/Library/Caches/Homebrew" \
             "$HOME/Library/Caches/pip" \
-            "/usr/local/lib/android"
+            "/usr/local/lib/android" \
+            "/Library/Developer/CoreSimulator" \
+            "$HOME/.dotnet" "$HOME/.nuget" "$HOME/.gradle" "$HOME/.m2" \
+            "/usr/local/share/dotnet" "/opt/hostedtoolcache" \
+            "$HOME/Library/Android" "$HOME/.android"
 
           brew cleanup -s || true
           df -h "$RUNNER_TEMP"
@@ -122,6 +126,18 @@ jobs:
           du -sh "$BUILD"
           df -h "$RUNNER_TEMP"
 
+      - name: Restore compiled shader cache (macOS, then Windows fallback)
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ${{ runner.temp }}/*_build/shader/cache
+            ${{ runner.temp }}/*_build/shader/ios
+          key: shader-macOS-0100AB401F136000-v524288-${{ hashFiles('dm/gfx/tools/dmsh_*.py', 'dm/gfx/tools/dmsh_chain.lock', 'dm/gfx/tools/own_compilers.py', 'dm/gfx/tools/shader_split.py', 'dm/gfx/tools/tool_lock.py', 'dm/gfx/tools/dmsh_xlate/Program.cs', 'dm/ios/tools/ios_metal.py', 'dm/gfx/nvn/dmsh_chain.h', 'win/merge_shader_shards.py') }}
+          restore-keys: |
+            shader-macOS-0100AB401F136000-v524288-
+            shader-Windows-0100AB401F136000-v524288-
+            shader-Linux-0100AB401F136000-v524288-
+
       - name: Build Guilty Gear Strive USA IPA
         run: |
           set -euo pipefail
@@ -175,12 +191,14 @@ jobs:
           test -s "$IPA"
           unzip -t "$IPA" | tail -3
           shasum -a 256 "$IPA"
+          cp "$BUILD_DIR/extract/$UPDATE_VERSION/RomFS.img" "$RUNNER_TEMP/output/RomFS.img"
+          ls -lh "$RUNNER_TEMP/output"
 
       - name: Upload IPA
         uses: actions/upload-artifact@v4
         with:
-          name: Guilty-Gear-Strive-USA-IPA
-          path: ${{ runner.temp }}/output/Guilty-Gear-Strive-USA.ipa
+          name: Guilty-Gear-Strive-USA-macOS
+          path: ${{ runner.temp }}/output/
           if-no-files-found: error
           compression-level: 0
           retention-days: 90
