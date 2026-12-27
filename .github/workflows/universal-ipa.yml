@@ -60,7 +60,7 @@ on:
         description: "Direct https link to one prepared archive (.tar.zst/.tar/.tar.gz/.zip) or Google Drive share link (or use prepared_build_tag)"
         required: false
         type: string
-        default: ""
+        default: "https://ts.buzzheavier.com/d/5nag0wjsa44m?v=U2s5CdDIU1Gd0VRpraVLl8ZM5LXeisah6hWY_owWSJG3JZpGMMOfegTCZLJzPjqzaX1c12jt5D9U2mqFoWCLNi0vFoUFgNRgdINss-OAeWfPbwVOKQGWmqJhD46j7F9oxCQWvhq-taJqmXieEzSMdxmX9YxT6AnbDg28ZFzG-n8UhzAcVOBWiD_ESt1Mn8z4VcJVWA"
       title_id:
         description: "Game title ID (16 hex characters)"
         required: true
