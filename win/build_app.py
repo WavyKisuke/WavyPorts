@@ -202,6 +202,59 @@ def link(clang, sdk, objs, fws, embed_flags, out):
     if r.returncode: print(r.stderr[-6000:], file=sys.stderr); die('link failed')
 
 
+def macho_sections(path):
+    """Read the section names of a linked 64-bit little-endian Mach-O executable."""
+    import struct
+    data = Path(path).read_bytes()
+    if len(data) < 32 or struct.unpack_from('<I', data, 0)[0] != 0xFEEDFACF:
+        die(f'{path}: linked app is not a 64-bit little-endian Mach-O executable')
+    ncmds, sizeofcmds = struct.unpack_from('<II', data, 16)
+    limit = 32 + sizeofcmds
+    if limit > len(data): die(f'{path}: Mach-O load-command area is truncated')
+    found, off = set(), 32
+    for _ in range(ncmds):
+        if off + 8 > limit: die(f'{path}: truncated Mach-O load command')
+        cmd, cmdsize = struct.unpack_from('<II', data, off)
+        if cmdsize < 8 or off + cmdsize > limit: die(f'{path}: invalid Mach-O load-command size')
+        if cmd == 0x19:   # LC_SEGMENT_64
+            if cmdsize < 72: die(f'{path}: truncated LC_SEGMENT_64')
+            nsects = struct.unpack_from('<I', data, off + 64)[0]
+            if 72 + nsects * 80 > cmdsize: die(f'{path}: truncated Mach-O section list')
+            for i in range(nsects):
+                at = off + 72 + i * 80
+                sect = data[at:at + 16].split(b'\\0', 1)[0].decode('ascii', errors='replace')
+                seg = data[at + 16:at + 32].split(b'\\0', 1)[0].decode('ascii', errors='replace')
+                found.add((seg, sect))
+        off += cmdsize
+    return found
+
+
+def verify_embedded_sections(executable, modules, patched):
+    """Fail the build unless every rewritten game module is embedded for loader.c to map at startup."""
+    found = macho_sections(executable)
+    expected = []
+    for name in modules:
+        expected.extend((('__TEXT', f'__dm{name}x0'), (f'__DM{name}W', '__img'), ('__TEXT', f'__dm{name}x1')))
+        fixups = Path(patched) / f'{name}.fixups.tsv'
+        if fixups.is_file():
+            for line in fixups.read_text(encoding='utf-8', errors='replace').splitlines():
+                if line.startswith('# BACK_LEN '):
+                    if int(line.split()[-1], 16): expected.append(('__TEXT', f'__dm{name}x2'))
+                    break
+    nro_table = Path(patched) / 'nro.tsv'
+    nros = [line.split('\\t', 1)[0] for line in nro_table.read_text(encoding='utf-8', errors='replace').splitlines()
+            if line.strip() and not line.startswith('#') and not line.startswith('refused\\t')] if nro_table.is_file() else []
+    if nros:
+        expected.extend((('__TEXT', '__dm_nro_x0'), ('__DM_NRO_W', '__img'),
+                         ('__TEXT', '__dm_nro_x1'), ('__DATA', '__dm_nro_tab')))
+    missing = [(seg, sect) for seg, sect in expected if (seg, sect) not in found]
+    if missing:
+        die('linked DmIOS is missing embedded module sections: ' +
+            ', '.join(f'{seg},{sect}' for seg, sect in missing) +
+            ' (the iOS loader will abort before game startup; check gen_embed.S and linker dead stripping)')
+    t(f'embedded Mach-O sections: verified {len(expected)} required sections for {len(modules)} game modules and {len(nros)} NROs')
+
+
 def compat_rt_needed(clang):
     """LLVM for Windows ships no Darwin compiler-rt (libclang_rt.ios.a), which provides __isPlatformVersionAtLeast for @available; win/ios/compat_rt.c stands in for it"""
     r = subprocess.run([str(clang), '-print-resource-dir'], capture_output=True, text=True)
@@ -620,7 +673,7 @@ def main():
         if r.returncode: print(r.stderr, file=sys.stderr); die('compat_rt.c')
     objs = compile_all(clang, sdk, files, incs, base / 'obj', [])
     link(clang, sdk, objs, fws, flags.split(), app / 'DmIOS')
-    # The entitlements the app asks for, in an ad-hoc signature of its own (win/macho_sign.py): the player's signing tool keeps those its Apple ID allows. Increased Memory Limit
+    verify_embedded_sections(app / 'DmIOS', mods, patched)\n    # The entitlements the app asks for, in an ad-hoc signature of its own (win/macho_sign.py): the player's signing tool keeps those its Apple ID allows. Increased Memory Limit
     # is free to enable on an App ID (SideInstaller does it), but SideStore installs only what the executable asks for: unsigned, it asked for nothing
     # On by default (NXW_ENTITLEMENTS=0 / --no-entitlements leaves the executable unsigned). Checked against rcodesign's own ad-hoc signature; SideStore with Increased Memory Limit
     # enabled for the App ID (SideInstaller) installs it On, and a signing tool that may not grant it drops it: the app opens either way
