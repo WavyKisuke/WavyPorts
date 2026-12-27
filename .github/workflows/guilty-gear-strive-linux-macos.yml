@@ -86,7 +86,7 @@ jobs:
 
       - name: Restore prepared build from Ports
         env:
-          GH_TOKEN: ${{ secrets.HINOKAMI_STORAGE_TOKEN }}
+          GH_TOKEN: ${{ secrets.HINOKAMI_STORAGE_TOKEN || secrets.PORTS_TOKEN }}
         run: |
           set -euo pipefail
           test -n "$GH_TOKEN" || { echo "::error::Missing HINOKAMI_STORAGE_TOKEN"; exit 1; }
@@ -191,15 +191,16 @@ jobs:
           test -s "$IPA"
           unzip -t "$IPA" | tail -3
           shasum -a 256 "$IPA"
-          cp "$BUILD_DIR/extract/$UPDATE_VERSION/RomFS.img" "$RUNNER_TEMP/output/RomFS.img"
+          mv "$BUILD_DIR/extract/$UPDATE_VERSION/RomFS.img" "$RUNNER_TEMP/output/RomFS.img"
           ls -lh "$RUNNER_TEMP/output"
 
       - name: Upload IPA
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: Guilty-Gear-Strive-USA-macOS
           path: ${{ runner.temp }}/output/
-          if-no-files-found: error
+          if-no-files-found: warn
           compression-level: 0
           retention-days: 90
 
