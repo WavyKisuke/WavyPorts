@@ -533,13 +533,33 @@ jobs:
           Get-FileHash $found.FullName -Algorithm SHA256 | Format-List
           Move-Item $found.FullName (Join-Path $env:RUNNER_TEMP "naruto-output/RomFS.img") -Force
           Get-PSDrive -Name C | Format-List
+      - name: Collect IPA (builder may write outside naruto-output)
+        id: collect-ipa
+        if: always()
+        shell: pwsh
+        run: |
+          $dest = Join-Path $env:RUNNER_TEMP "naruto-output/Naruto-Ultimate-Ninja-Storm-Connections-updated-with-DLC.ipa"
+          New-Item -ItemType Directory -Force -Path (Split-Path $dest) | Out-Null
+          if (-not (Test-Path $dest) -or (Get-Item $dest).Length -eq 0) {
+            $roots = @($env:RUNNER_TEMP, $env:GITHUB_WORKSPACE) | Where-Object { $_ -and (Test-Path $_) }
+            $found = foreach ($r in $roots) {
+              Get-ChildItem $r -Recurse -Filter *.ipa -File -ErrorAction SilentlyContinue |
+                Where-Object { $_.Length -gt 0 -and $_.Name -notmatch 'capture|partial' }
+            }
+            $found = @($found | Sort-Object LastWriteTime -Descending)
+            $found | ForEach-Object { Write-Host "IPA candidate: $($_.FullName) $($_.Length) bytes $($_.LastWriteTime)" }
+            if ($found.Count -gt 0) {
+              Move-Item $found[0].FullName $dest -Force
+              Write-Host "Collected IPA -> $dest"
+            }
+          }
       - name: Verify IPA
         id: ipa
         if: always()
         shell: pwsh
         run: |
           $ipa = Join-Path $env:RUNNER_TEMP "naruto-output/Naruto-Ultimate-Ninja-Storm-Connections-updated-with-DLC.ipa"
-          if (-not (Test-Path $ipa) -or (Get-Item $ipa).Length -eq 0) { throw "IPA not found" }
+          if (-not (Test-Path $ipa) -or (Get-Item $ipa).Length -eq 0) { throw "IPA not found anywhere under RUNNER_TEMP/workspace" }
           python -c "import zipfile,sys; z=zipfile.ZipFile(sys.argv[1]); n=z.namelist(); assert any(x.endswith('/msl/gl/gl_shaders.tsv') for x in n), 'missing gl_shaders.tsv'; assert any(x.endswith('/msl/gl/gl_shaders.metallib') for x in n), 'missing gl_shaders.metallib'; print('IPA zip OK, GL shader table+library present,', len(n), 'entries')" $ipa
           if ($LASTEXITCODE -ne 0) { throw "IPA verification failed." }
           Get-ChildItem (Join-Path $env:RUNNER_TEMP "naruto-output") | Select-Object Name,Length | Format-Table -AutoSize
@@ -549,7 +569,10 @@ jobs:
         with:
           overwrite: true
           name: Naruto-Ultimate-Ninja-Storm-Connections-Windows-IPA
-          path: ${{ runner.temp }}/naruto-output/Naruto-Ultimate-Ninja-Storm-Connections-updated-with-DLC.ipa
+          path: |
+            ${{ runner.temp }}/naruto-output/*.ipa
+            ${{ runner.temp }}/naruto-build/**/*.ipa
+            ${{ runner.temp }}/*.ipa
           if-no-files-found: warn
           compression-level: 0
           retention-days: 7
