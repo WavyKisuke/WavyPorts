@@ -61,6 +61,11 @@ on:
         required: false
         type: string
         default: ""
+      prepared_archive_password:
+        description: "Password for an encrypted .7z/.zip prepared archive (or set PREPARED_ARCHIVE_PASSWORD secret; never commit it)"
+        required: false
+        type: string
+        default: ""
       title_id:
         description: "Game title ID (16 hex characters)"
         required: true
@@ -282,6 +287,7 @@ jobs:
         shell: pwsh
         env:
           PREPARED_URL: ${{ inputs.prepared_build_url }}
+          PREPARED_ARCHIVE_PASSWORD: ${{ inputs.prepared_archive_password || secrets.PREPARED_ARCHIVE_PASSWORD }}
         run: |
           $download = Join-Path $env:RUNNER_TEMP "prepared"
           $stageDir = Join-Path $download "stage"
@@ -318,8 +324,14 @@ jobs:
             if (-not $innerTar) { throw "The .tar.gz archive did not contain a .tar." }
             7z x $innerTar.FullName "-o$stageDir" -y | Out-Host
           } else {
-            # tar, zip or 7z (the 7z binary extracts all three)
-            7z x $archive "-o$stageDir" -y | Out-Host
+            # tar, zip or 7z (the 7z binary extracts all three); an
+            # encrypted zip/7z takes -p from input/secret, masked, never logged
+            $pwArgs = @()
+            if ($env:PREPARED_ARCHIVE_PASSWORD) {
+              Write-Host "::add-mask::$env:PREPARED_ARCHIVE_PASSWORD"
+              if ($kind -eq "zip" -or $kind -eq "7z") { $pwArgs = @("-p$env:PREPARED_ARCHIVE_PASSWORD") }
+            }
+            7z x $archive "-o$stageDir" -y @pwArgs | Out-Host
           }
           if ($LASTEXITCODE -ne 0) { throw "Extracting the prepared archive ($kind) failed." }
 
@@ -629,6 +641,7 @@ jobs:
         shell: bash
         env:
           PREPARED_URL: ${{ inputs.prepared_build_url }}
+          PREPARED_ARCHIVE_PASSWORD: ${{ inputs.prepared_archive_password || secrets.PREPARED_ARCHIVE_PASSWORD }}
         run: |
           set -euo pipefail
           DOWNLOAD_DIR="$RUNNER_TEMP/prepared"
@@ -665,7 +678,14 @@ jobs:
               ;;
             tar) tar -xf "$ARCHIVE" -C "$STAGE_DIR" ;;
             tar.gz) tar -xzf "$ARCHIVE" -C "$STAGE_DIR" ;;
-            zip|7z) 7z x "$ARCHIVE" "-o$STAGE_DIR" -y ;;
+            zip|7z)
+              PW_ARG=()
+              if [ -n "${PREPARED_ARCHIVE_PASSWORD:-}" ]; then
+                echo "::add-mask::$PREPARED_ARCHIVE_PASSWORD"
+                PW_ARG=("-p$PREPARED_ARCHIVE_PASSWORD")
+              fi
+              7z x "$ARCHIVE" "-o$STAGE_DIR" -y ${PW_ARG[@]+"${PW_ARG[@]}"}
+              ;;
             *) echo "::error::Unsupported prepared archive kind: $KIND"; exit 1 ;;
           esac
           rm -f "$ARCHIVE"
@@ -966,6 +986,7 @@ jobs:
         shell: pwsh
         env:
           PREPARED_URL: ${{ inputs.prepared_build_url }}
+          PREPARED_ARCHIVE_PASSWORD: ${{ inputs.prepared_archive_password || secrets.PREPARED_ARCHIVE_PASSWORD }}
         run: |
           $download = Join-Path $env:RUNNER_TEMP "prepared"
           $stageDir = Join-Path $download "stage"
@@ -1002,8 +1023,14 @@ jobs:
             if (-not $innerTar) { throw "The .tar.gz archive did not contain a .tar." }
             7z x $innerTar.FullName "-o$stageDir" -y | Out-Host
           } else {
-            # tar, zip or 7z (the 7z binary extracts all three)
-            7z x $archive "-o$stageDir" -y | Out-Host
+            # tar, zip or 7z (the 7z binary extracts all three); an
+            # encrypted zip/7z takes -p from input/secret, masked, never logged
+            $pwArgs = @()
+            if ($env:PREPARED_ARCHIVE_PASSWORD) {
+              Write-Host "::add-mask::$env:PREPARED_ARCHIVE_PASSWORD"
+              if ($kind -eq "zip" -or $kind -eq "7z") { $pwArgs = @("-p$env:PREPARED_ARCHIVE_PASSWORD") }
+            }
+            7z x $archive "-o$stageDir" -y @pwArgs | Out-Host
           }
           if ($LASTEXITCODE -ne 0) { throw "Extracting the prepared archive ($kind) failed." }
 
@@ -1397,6 +1424,7 @@ jobs:
         shell: bash
         env:
           PREPARED_URL: ${{ inputs.prepared_build_url }}
+          PREPARED_ARCHIVE_PASSWORD: ${{ inputs.prepared_archive_password || secrets.PREPARED_ARCHIVE_PASSWORD }}
         run: |
           set -euo pipefail
           DOWNLOAD_DIR="$RUNNER_TEMP/prepared"
@@ -1433,7 +1461,14 @@ jobs:
               ;;
             tar) tar -xf "$ARCHIVE" -C "$STAGE_DIR" ;;
             tar.gz) tar -xzf "$ARCHIVE" -C "$STAGE_DIR" ;;
-            zip|7z) 7z x "$ARCHIVE" "-o$STAGE_DIR" -y ;;
+            zip|7z)
+              PW_ARG=()
+              if [ -n "${PREPARED_ARCHIVE_PASSWORD:-}" ]; then
+                echo "::add-mask::$PREPARED_ARCHIVE_PASSWORD"
+                PW_ARG=("-p$PREPARED_ARCHIVE_PASSWORD")
+              fi
+              7z x "$ARCHIVE" "-o$STAGE_DIR" -y ${PW_ARG[@]+"${PW_ARG[@]}"}
+              ;;
             *) echo "::error::Unsupported prepared archive kind: $KIND"; exit 1 ;;
           esac
           rm -f "$ARCHIVE"

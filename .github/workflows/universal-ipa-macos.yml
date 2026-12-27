@@ -23,6 +23,11 @@ on:
         description: "Direct https link to one prepared archive (.tar.zst/.tar/.tar.gz/.zip/.7z) or Google Drive share link"
         required: true
         type: string
+      prepared_archive_password:
+        description: "Password for an encrypted .7z/.zip prepared archive (or set PREPARED_ARCHIVE_PASSWORD secret; never commit it)"
+        required: false
+        type: string
+        default: ""
       title_id:
         description: "Game title ID (16 hex characters)"
         required: true
@@ -133,6 +138,7 @@ jobs:
       - name: Download and stage prepared game build
         env:
           PREPARED_URL: ${{ inputs.prepared_build_url }}
+          PREPARED_ARCHIVE_PASSWORD: ${{ inputs.prepared_archive_password || secrets.PREPARED_ARCHIVE_PASSWORD }}
         run: |
           set -euo pipefail
           DOWNLOAD_DIR="$RUNNER_TEMP/prepared"
@@ -147,7 +153,14 @@ jobs:
             tar.zst) zstd -t "$ARCHIVE"; zstd -d -c "$ARCHIVE" | tar -xf - -C "$STAGE_DIR" ;;
             tar) tar -xf "$ARCHIVE" -C "$STAGE_DIR" ;;
             tar.gz) tar -xzf "$ARCHIVE" -C "$STAGE_DIR" ;;
-            zip|7z) 7z x "$ARCHIVE" "-o$STAGE_DIR" -y ;;
+            zip|7z)
+              PW_ARG=()
+              if [ -n "${PREPARED_ARCHIVE_PASSWORD:-}" ]; then
+                echo "::add-mask::$PREPARED_ARCHIVE_PASSWORD"
+                PW_ARG=("-p$PREPARED_ARCHIVE_PASSWORD")
+              fi
+              7z x "$ARCHIVE" "-o$STAGE_DIR" -y ${PW_ARG[@]+"${PW_ARG[@]}"}
+              ;;
             *) echo "::error::Unsupported prepared archive kind: $KIND"; exit 1 ;;
           esac
           rm -f "$ARCHIVE"
