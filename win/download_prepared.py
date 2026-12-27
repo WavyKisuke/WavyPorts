@@ -11,7 +11,7 @@ anything else can echo it.
 
 Supported links:
 - any direct https URL serving one archive file
-  (.tar.zst / .tar / .tar.gz / .zip; the kind is sniffed from magic
+  (.7z / .tar.zst / .tar / .tar.gz / .zip; the kind is sniffed from magic
   bytes, so extension-less links work too)
 - Google Drive share links (drive.google.com/file/d/<id>/...,
   drive.google.com/open?id=<id>, .../uc?id=<id>): rewritten to the
