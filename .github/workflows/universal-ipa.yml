@@ -60,7 +60,7 @@ on:
         description: "Direct https link to one prepared archive (.tar.zst/.tar/.tar.gz/.zip/.7z) or Google Drive share link (or use prepared_build_tag)"
         required: false
         type: string
-        default: "https://ts.buzzheavier.com/d/5nag0wjsa44m?v=iJEQ1a0sfcODxrkSKjR7EX3jGtMIvc3G099y8LfgDov6_6hPwCjb09Z1nZ0p3HVmswHtk2ExbVcwsemItRAKeOnR06UQ0c_NpeMt_vjlEEp5h3I4pU90EnKe_-jRk2I6sLEGt4dNutbCxvyP49slCHZbgXhaNqxRnPhVQDpTfJxTbsd0oX4yvPe2LzMk_1D_hmX8UA"
+        default: ""
       title_id:
         description: "Game title ID (16 hex characters)"
         required: true
@@ -318,7 +318,7 @@ jobs:
             if (-not $innerTar) { throw "The .tar.gz archive did not contain a .tar." }
             7z x $innerTar.FullName "-o$stageDir" -y | Out-Host
           } else {
-            # tar, zip or 7z
+            # tar, zip or 7z (the 7z binary extracts all three)
             7z x $archive "-o$stageDir" -y | Out-Host
           }
           if ($LASTEXITCODE -ne 0) { throw "Extracting the prepared archive ($kind) failed." }
@@ -1002,7 +1002,7 @@ jobs:
             if (-not $innerTar) { throw "The .tar.gz archive did not contain a .tar." }
             7z x $innerTar.FullName "-o$stageDir" -y | Out-Host
           } else {
-            # tar or zip
+            # tar, zip or 7z (the 7z binary extracts all three)
             7z x $archive "-o$stageDir" -y | Out-Host
           }
           if ($LASTEXITCODE -ne 0) { throw "Extracting the prepared archive ($kind) failed." }
@@ -1433,7 +1433,7 @@ jobs:
               ;;
             tar) tar -xf "$ARCHIVE" -C "$STAGE_DIR" ;;
             tar.gz) tar -xzf "$ARCHIVE" -C "$STAGE_DIR" ;;
-            zip) 7z x "$ARCHIVE" "-o$STAGE_DIR" -y ;;
+            zip|7z) 7z x "$ARCHIVE" "-o$STAGE_DIR" -y ;;
             *) echo "::error::Unsupported prepared archive kind: $KIND"; exit 1 ;;
           esac
           rm -f "$ARCHIVE"
