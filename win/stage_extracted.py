@@ -1,14 +1,22 @@
 #!/usr/bin/env python3
 """Stage a prepared game archive for the universal IPA workflow.
 
-Detects three layouts under a stage folder holding ``<title_id>_build``:
+Detects five layouts under a stage folder (``<title_id>_build`` may be
+absent for the Switch 2 nup/dump layouts; it is created empty):
 
 1. ``existing-extract``: ``<title>_build/extract/<ver>/{ExeFS/main,RomFS.img}``
    (the layout nx_extract --romfs-image produces). Used as-is.
 2. ``packages``: original ``.nsp/.xci/.nsz/.xcz`` packages anywhere under the
    stage folder. They are normalised beside ``<title>_build`` and the normal
    package build path is used (EXTRACTED=0).
-3. ``exefs-romfs``: ``<title>_build/exefs/*`` plus ``romfs.romfs`` (and
+3. ``nup``: one decrypted Switch 2 ``.nup`` container anywhere under the
+   stage folder. Moved to the stage root; the builder reads it directly
+   (EXTRACTED=0, NEEDS_KEYS=0).
+4. ``dump``: a decrypted dump folder (``base/`` and/or
+   ``updates/<version>/`` with ``exefs/main.npdm`` + ``romfs``, or
+   ``exefs/`` + ``romfs/`` directly). GAME_INPUT points at it
+   (EXTRACTED=0, NEEDS_KEYS=0).
+5. ``exefs-romfs``: ``<title>_build/exefs/*`` plus ``romfs.romfs`` (and
    usually ``romfs_index.json`` / ``shader_cache.*``). The extraction layout
    the builder expects is synthesised:
    ``<title>_build/extract/<ver>/{ExeFS/,RomFS.img}``.
@@ -27,7 +35,7 @@ Detects three layouts under a stage folder holding ``<title_id>_build``:
 reader exists for them and they do not bypass shader compilation.
 
 Prints a diagnostic listing (files, sizes, romfs magic) and writes
-GAME_INPUT / GAME_BUILD / EXTRACTED / LAYOUT to --github-env (or stdout
+GAME_INPUT / GAME_BUILD / EXTRACTED / LAYOUT / NEEDS_KEYS to --github-env (or stdout
 as KEY=VALUE lines when no env file is given). Pure Python, no game code
 is executed. Exit code 0 on success, 1 on a staging error.
 """
@@ -395,12 +403,61 @@ def _copy_tree(src, dst):
             _copy_tree(p, dst / p.name)
 
 
+def _is_dump_dir(d):
+    """pack_dump.is_dump shape, without importing scripts/: a base or
+    update version folder with exefs/main.npdm and a romfs beside it
+    (base romfs may live in an update), or exefs/+romfs/ directly."""
+    if (d / "exefs" / "main.npdm").is_file() and (d / "romfs").is_dir():
+        return True
+    ups = [u for u in (d / "updates").glob("*") if u.is_dir()] if (d / "updates").is_dir() else []
+    if any((u / "exefs" / "main.npdm").is_file() and (u / "romfs").is_dir() for u in ups):
+        return True
+    base = d / "base"
+    return ((base / "exefs" / "main.npdm").is_file()
+            and ((base / "romfs").is_dir() or any((u / "romfs").is_dir() for u in ups)))
+
+
+def _find_switch2_input(stage_dir):
+    """(layout, path) for a .nup file or dump folder, else (None, None).
+    Shallowest match wins; *_build/extract trees are not dumps."""
+    nups = sorted((p for p in stage_dir.rglob("*")
+                   if p.is_file() and p.suffix.lower() == ".nup" and p.stat().st_size > 0),
+                  key=lambda p: (len(p.parts), str(p)))
+    if len(nups) > 1:
+        raise StageError(f"more than one .nup under {stage_dir}: "
+                         f"{', '.join(p.name for p in nups)}; keep one game per archive")
+    if nups:
+        return "nup", nups[0]
+    dumps = []
+    for d in sorted(stage_dir.rglob("*"), key=lambda p: (len(p.parts), str(p))):
+        if not d.is_dir() or d.name.endswith("_build") or "extract" in d.parts:
+            continue
+        if _is_dump_dir(d):
+            dumps.append(d)
+    # drop dumps nested inside another dump (its base/updates folders)
+    dumps = [d for d in dumps if not any(d != o and o in d.parents for o in dumps)]
+    if len(dumps) > 1:
+        raise StageError(f"more than one dump folder under {stage_dir}: "
+                         f"{', '.join(str(d) for d in dumps)}; keep one game per archive")
+    if dumps:
+        return "dump", dumps[0]
+    return None, None
+
+
 def stage(stage_dir, title_id, package_version, marker=""):
     """Returns dict(GAME_INPUT, GAME_BUILD, EXTRACTED, LAYOUT)."""
     stage_dir = Path(stage_dir).resolve()
     if not stage_dir.is_dir():
         raise StageError(f"stage folder does not exist: {stage_dir}")
-    build = _find_build(stage_dir, title_id)
+    sw2_layout, sw2_path = _find_switch2_input(stage_dir)
+    try:
+        build = _find_build(stage_dir, title_id)
+    except StageError:
+        if not sw2_layout:
+            raise
+        build = stage_dir / f"{title_id}_build"
+        build.mkdir(parents=True, exist_ok=True)
+        log(f"no {title_id}_build in archive: created empty {build} for {sw2_layout} layout")
     _listing(stage_dir, build)
 
     for name in ("shader_cache.bin", "shader_cache.json"):
@@ -427,7 +484,22 @@ def stage(stage_dir, title_id, package_version, marker=""):
         log(f"layout=existing-extract: {extract_dir} (RomFS.img {count} entries)")
         return _result(stage_dir, build, True, "existing-extract")
 
-    # 2. original packages
+    # 2. Switch 2 decrypted .nup / dump (no prod.keys; builder reads directly)
+    if sw2_layout == "nup":
+        target = stage_dir / sw2_path.name
+        if sw2_path.parent != stage_dir:
+            if target.exists():
+                raise StageError(f"nup staging collision, refusing to overwrite: {target}")
+            shutil.move(str(sw2_path), str(target))
+            log(f"staged .nup at stage root: {target.name} ({target.stat().st_size} bytes)")
+        else:
+            log(f"layout=nup: {target.name} ({target.stat().st_size} bytes)")
+        return _result(stage_dir, build, False, "nup", needs_keys=False)
+    if sw2_layout == "dump":
+        log(f"layout=dump: {sw2_path}")
+        return _result(sw2_path, build, False, "dump", needs_keys=False)
+
+    # 3. original packages
     packages = sorted(p for p in stage_dir.rglob("*")
                       if p.is_file() and p.suffix.lower() in PACKAGE_EXTS)
     if packages:
@@ -442,7 +514,7 @@ def stage(stage_dir, title_id, package_version, marker=""):
         log(f"layout=packages: {len(packages)} package(s); normal package build path")
         return _result(stage_dir, build, False, "packages")
 
-    # 3. exefs + romfs.romfs layout
+    # 4. exefs + romfs.romfs layout
     exefs = next((build / n for n in ("exefs", "ExeFS") if (build / n).is_dir()), None)
     romfs = build / "romfs.romfs"
     if exefs is not None and (exefs / "main").is_file() and romfs.is_file():
@@ -488,16 +560,18 @@ def stage(stage_dir, title_id, package_version, marker=""):
 
     raise StageError(
         f"unrecognised prepared archive layout under {build}: no "
-        f"extract/{package_version}/{{ExeFS/main,RomFS.img}}, no original "
-        "packages, and no exefs/main + romfs.romfs (see archive listing above)")
+        f"extract/{package_version}/{{ExeFS/main,RomFS.img}}, no .nup, no dump "
+        "folder, no original packages, and no exefs/main + romfs.romfs "
+        "(see archive listing above)")
 
 
-def _result(stage_dir, build, extracted, layout):
+def _result(stage_dir, build, extracted, layout, needs_keys=True):
     return {
         "GAME_INPUT": str(stage_dir),
         "GAME_BUILD": str(build),
         "EXTRACTED": "1" if extracted else "0",
         "LAYOUT": layout,
+        "NEEDS_KEYS": "1" if needs_keys and not extracted else "0",
     }
 
 
