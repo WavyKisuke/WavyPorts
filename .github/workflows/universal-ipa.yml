@@ -665,7 +665,7 @@ jobs:
               ;;
             tar) tar -xf "$ARCHIVE" -C "$STAGE_DIR" ;;
             tar.gz) tar -xzf "$ARCHIVE" -C "$STAGE_DIR" ;;
-            zip) 7z x "$ARCHIVE" "-o$STAGE_DIR" -y ;;
+            zip|7z) 7z x "$ARCHIVE" "-o$STAGE_DIR" -y ;;
             *) echo "::error::Unsupported prepared archive kind: $KIND"; exit 1 ;;
           esac
           rm -f "$ARCHIVE"
