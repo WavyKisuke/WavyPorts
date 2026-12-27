@@ -3,7 +3,7 @@ name: Universal IPA Builder (Windows + Linux)
 # One workflow for any prepared game, from WavyKisuke/Ports or a direct
 # link. Give exactly one of prepared_build_tag (a Ports release holding
 # Universal-Game-build.tar.zst.part-* parts) or prepared_build_url (one
-# https link to a single .tar.zst/.tar/.tar.gz/.zip archive; a Google
+# https link to a single .tar.zst/.tar/.tar.gz/.zip/.7z archive; a Google
 # Drive share link works too, see win/download_prepared.py). Either way
 # the archive holds <title_id>_build in one of three layouts, detected
 # by win/stage_extracted.py after untarring:
@@ -57,7 +57,7 @@ on:
         type: string
         default: ""
       prepared_build_url:
-        description: "Direct https link to one prepared archive (.tar.zst/.tar/.tar.gz/.zip) or Google Drive share link (or use prepared_build_tag)"
+        description: "Direct https link to one prepared archive (.tar.zst/.tar/.tar.gz/.zip/.7z) or Google Drive share link (or use prepared_build_tag)"
         required: false
         type: string
         default: ""
@@ -318,7 +318,7 @@ jobs:
             if (-not $innerTar) { throw "The .tar.gz archive did not contain a .tar." }
             7z x $innerTar.FullName "-o$stageDir" -y | Out-Host
           } else {
-            # tar or zip
+            # tar, zip or 7z (the 7z binary extracts all three)
             7z x $archive "-o$stageDir" -y | Out-Host
           }
           if ($LASTEXITCODE -ne 0) { throw "Extracting the prepared archive ($kind) failed." }
@@ -665,7 +665,7 @@ jobs:
               ;;
             tar) tar -xf "$ARCHIVE" -C "$STAGE_DIR" ;;
             tar.gz) tar -xzf "$ARCHIVE" -C "$STAGE_DIR" ;;
-            zip) 7z x "$ARCHIVE" "-o$STAGE_DIR" -y ;;
+            zip|7z) 7z x "$ARCHIVE" "-o$STAGE_DIR" -y ;;
             *) echo "::error::Unsupported prepared archive kind: $KIND"; exit 1 ;;
           esac
           rm -f "$ARCHIVE"
@@ -1002,7 +1002,7 @@ jobs:
             if (-not $innerTar) { throw "The .tar.gz archive did not contain a .tar." }
             7z x $innerTar.FullName "-o$stageDir" -y | Out-Host
           } else {
-            # tar or zip
+            # tar, zip or 7z (the 7z binary extracts all three)
             7z x $archive "-o$stageDir" -y | Out-Host
           }
           if ($LASTEXITCODE -ne 0) { throw "Extracting the prepared archive ($kind) failed." }
@@ -1433,7 +1433,7 @@ jobs:
               ;;
             tar) tar -xf "$ARCHIVE" -C "$STAGE_DIR" ;;
             tar.gz) tar -xzf "$ARCHIVE" -C "$STAGE_DIR" ;;
-            zip) 7z x "$ARCHIVE" "-o$STAGE_DIR" -y ;;
+            zip|7z) 7z x "$ARCHIVE" "-o$STAGE_DIR" -y ;;
             *) echo "::error::Unsupported prepared archive kind: $KIND"; exit 1 ;;
           esac
           rm -f "$ARCHIVE"

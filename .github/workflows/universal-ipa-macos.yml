@@ -8,7 +8,7 @@ name: Universal IPA Builder (macOS, Switch 2 .nup/dump)
 # given at dispatch time only, never committed to this file (a link may
 # carry a download token; win/download_prepared.py reads it from the
 # environment, masks it, and logs only host/bytes/kind). One https archive
-# (.tar.zst/.tar/.tar.gz/.zip) or a Google Drive share link holding either
+# (.tar.zst/.tar/.tar.gz/.zip/.7z) or a Google Drive share link holding either
 # a decrypted Switch 2 .nup, a dump folder (base/, updates/<version>/,
 # dlc/), an existing <title_id>_build/extract tree, or original packages.
 # .nup/dump/existing layouts need no prod.keys; packages use the
@@ -20,7 +20,7 @@ on:
   workflow_dispatch:
     inputs:
       prepared_build_url:
-        description: "Direct https link to one prepared archive (.tar.zst/.tar/.tar.gz/.zip) or Google Drive share link"
+        description: "Direct https link to one prepared archive (.tar.zst/.tar/.tar.gz/.zip/.7z) or Google Drive share link"
         required: true
         type: string
       title_id:
@@ -147,7 +147,7 @@ jobs:
             tar.zst) zstd -t "$ARCHIVE"; zstd -d -c "$ARCHIVE" | tar -xf - -C "$STAGE_DIR" ;;
             tar) tar -xf "$ARCHIVE" -C "$STAGE_DIR" ;;
             tar.gz) tar -xzf "$ARCHIVE" -C "$STAGE_DIR" ;;
-            zip) 7z x "$ARCHIVE" "-o$STAGE_DIR" -y ;;
+            zip|7z) 7z x "$ARCHIVE" "-o$STAGE_DIR" -y ;;
             *) echo "::error::Unsupported prepared archive kind: $KIND"; exit 1 ;;
           esac
           rm -f "$ARCHIVE"
