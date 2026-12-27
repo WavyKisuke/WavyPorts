@@ -48,27 +48,27 @@ for n in names:
     bin_, sz, parts = pieces(n)
     for sect, (lo, hi) in zip((f'__TEXT,__dm{tag}{n}x0', f'__DM{tag}{n}W,__img', f'__TEXT,__dm{tag}{n}x1', f'__TEXT,__dm{tag}{n}x2'), parts):
         assert all(len(x) <= 16 for x in sect.split(','))
-        asm.append(f'    .section {sect}'); place(asm, bin_, sz, lo, hi)
+        asm.append(f'    .section {sect},regular,no_dead_strip'); place(asm, bin_, sz, lo, hi)
     flags.append(f'-Wl,-segprot,__DM{tag}{n}W,rw,rw')
 tab = os.path.join(out, 'nro.tsv')
 nros = [ln.split('\t')[0] for ln in open(tab) if ln.strip() and not ln.startswith('#') and not ln.startswith('refused\t')] if os.path.exists(tab) else []
 if nros:
     at, rows = [0, 0, 0], []
     for i, sect in enumerate((f'__TEXT,__dm{tag}_nro_x0', f'__DM{tag}_NRO_W,__img', f'__TEXT,__dm{tag}_nro_x1')):
-        asm.append(f'    .section {sect}')
+        asm.append(f'    .section {sect},regular,no_dead_strip')
         for k, n in enumerate(nros):
             bin_, sz, parts = pieces(n); lo, hi = parts[i]
             assert len(parts) == 3, f'NRO {n} has a back patch area, which the packed NRO sections do not hold'
             if i == 0: rows.append([n])
             rows[k] += [at[i], hi - lo]; at[i] += hi - lo
             place(asm, bin_, sz, lo, hi)
-    asm += [f'    .section __DATA,__dm{tag}_nro_tab', '    .p2align 3']
+    asm += [f'    .section __DATA,__dm{tag}_nro_tab,regular,no_dead_strip', '    .p2align 3']
     for r in rows:
         assert len(r[0]) < 32
         asm.append(f'    .ascii "{r[0]}"'); asm.append(f'    .space {32 - len(r[0])}')
         asm.append('    .quad ' + ', '.join(f'{v:#x}' for v in r[1:]))
     flags.append(f'-Wl,-segprot,__DM{tag}_NRO_W,rw,rw')
 if jit:
-    asm.append(f'    .section __TEXT,__dm{tag}_jit'); place(asm, jit, os.path.getsize(jit), 0, r16(os.path.getsize(jit)))
+    asm.append(f'    .section __TEXT,__dm{tag}_jit,regular,no_dead_strip'); place(asm, jit, os.path.getsize(jit), 0, r16(os.path.getsize(jit)))
 open(dst, 'w').write('\n'.join(asm) + '\n')
 print(' '.join(flags))
