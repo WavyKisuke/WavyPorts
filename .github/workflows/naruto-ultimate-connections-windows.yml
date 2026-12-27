@@ -56,8 +56,8 @@ jobs:
       DM_NVN_BC_ALIAS: "1"
       DMSH_TARGETS: "ios"
       DM_NVN_GL_CAPTURE: "1"
-      DM_DELETE_PACKAGES_AFTER_EXTRACTION: "1"
-      DM_DELETE_PACKAGES_BEFORE_IPA: "1"
+      DM_DELETE_PACKAGES_AFTER_EXTRACTION: "0"  # programs_list reopens base NSP after extraction
+      DM_DELETE_PACKAGES_BEFORE_IPA: "0"  # keep inputs until builder done
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -246,6 +246,13 @@ jobs:
             shader-Windows-01005A20190A6000-
             shader-macOS-01005A20190A6000-
             shader-Linux-01005A20190A6000-
+      - name: Assert staged inputs exist before builder
+        shell: pwsh
+        run: |
+          $inputDir = Join-Path $env:RUNNER_TEMP "naruto-input"
+          $pkgs = @(Get-ChildItem $inputDir -File | Where-Object { $_.Extension -in '.nsp','.xci','.nsz','.xcz' })
+          if ($pkgs.Count -eq 0) { throw "No staged packages in $inputDir before builder (programs_list needs base NSP)." }
+          $pkgs | ForEach-Object { Write-Host "input $($_.Name) $($_.Length) bytes"; if ($_.Length -eq 0) { throw "Empty staged package $($_.FullName)" } }
       - name: Compile shader shard
         shell: pwsh
         run: |
@@ -297,8 +304,8 @@ jobs:
       DM_NVN_BC_ALIAS: "1"
       DMSH_TARGETS: "ios"
       DM_NVN_GL_CAPTURE: "1"
-      DM_DELETE_PACKAGES_AFTER_EXTRACTION: "1"
-      DM_DELETE_PACKAGES_BEFORE_IPA: "1"
+      DM_DELETE_PACKAGES_AFTER_EXTRACTION: "0"  # programs_list reopens base NSP after extraction
+      DM_DELETE_PACKAGES_BEFORE_IPA: "0"  # keep inputs until builder done
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -503,6 +510,13 @@ jobs:
           New-Item -ItemType Directory -Force -Path $shader | Out-Null
           python win/merge_shader_shards.py $shader $dirs
           if ($LASTEXITCODE -ne 0) { throw "Merging shader shards failed." }
+      - name: Assert staged inputs exist before builder
+        shell: pwsh
+        run: |
+          $inputDir = Join-Path $env:RUNNER_TEMP "naruto-input"
+          $pkgs = @(Get-ChildItem $inputDir -File | Where-Object { $_.Extension -in '.nsp','.xci','.nsz','.xcz' })
+          if ($pkgs.Count -eq 0) { throw "No staged packages in $inputDir before builder (programs_list needs base NSP)." }
+          $pkgs | ForEach-Object { Write-Host "input $($_.Name) $($_.Length) bytes"; if ($_.Length -eq 0) { throw "Empty staged package $($_.FullName)" } }
       - name: Build iPhone IPA with RomFS kept separate
         id: build
         continue-on-error: true
@@ -510,6 +524,42 @@ jobs:
         run: |
           python win/build_ipa_windows.py (Join-Path $env:RUNNER_TEMP "naruto-input") -k (Join-Path $env:RUNNER_TEMP "naruto-input/prod.keys") --title-id $env:GAME_TITLE_ID --platform ios --build-root (Join-Path $env:RUNNER_TEMP "naruto-build") --gpu none --allow-other-metal --allow-other-spirv-cross --romfs separate --keep-extracted --env-file (Join-Path $env:RUNNER_TEMP "naruto-env.txt") --out (Join-Path $env:RUNNER_TEMP "naruto-output/Naruto-Ultimate-Ninja-Storm-Connections-updated-with-DLC.ipa") --progress lines
           if ($LASTEXITCODE -ne 0) { throw "IPA builder failed with exit code $LASTEXITCODE." }
+      - name: Assert builder output and log tree
+        id: assert-output
+        if: always()
+        shell: pwsh
+        env:
+          BUILD_OUTCOME: ${{ steps.build.outcome }}
+          OUTPUT_MODE: ${{ inputs.output_mode }}
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP "naruto-output"
+          $build = Join-Path $env:RUNNER_TEMP "naruto-build"
+          Write-Host "builder outcome=$env:BUILD_OUTCOME output_mode=$env:OUTPUT_MODE"
+          Write-Host "== naruto-output =="
+          Get-ChildItem $out -Recurse -File -ErrorAction SilentlyContinue | Select-Object FullName,Length,LastWriteTime | Format-Table -AutoSize | Out-String -Width 300 | Write-Host
+          Write-Host "== naruto-build top levels =="
+          Get-ChildItem $build -Directory -ErrorAction SilentlyContinue | ForEach-Object {
+            Write-Host $_.FullName
+            Get-ChildItem $_.FullName -ErrorAction SilentlyContinue | Select-Object Name,Length | Format-Table -AutoSize | Out-String -Width 300 | Write-Host
+          }
+          Write-Host "== IPA / partial / RomFS.img anywhere in build+output =="
+          $hits = @(Get-ChildItem $out,$build -Recurse -File -ErrorAction SilentlyContinue | Where-Object { $_.Extension -in '.ipa','.partial' -or $_.Name -eq 'RomFS.img' })
+          $hits | Select-Object FullName,Length,LastWriteTime | Format-Table -AutoSize | Out-String -Width 300 | Write-Host
+          if ($hits.Count -eq 0) { Write-Host "none found" }
+          Write-Host "== builder logs (tail) =="
+          Get-ChildItem $build -Recurse -File -Include *.log -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 5 | ForEach-Object {
+            Write-Host "--- $($_.FullName) $($_.Length) bytes ---"
+            Get-Content $_.FullName -Tail 40 -ErrorAction SilentlyContinue | Write-Host
+          }
+          # RomFS.img is created at extraction, long before IPA packing, so an
+          # img with no IPA means the builder died after extraction (pack/host/
+          # GL stage), not img-only mode. Fail loudly here; uploads below are
+          # always() so any valid img/diagnostics still ship.
+          if ($env:BUILD_OUTCOME -ne 'success') { throw "IPA builder outcome=$env:BUILD_OUTCOME (see tree/logs above); RomFS.img alone is extraction output, not a finished build." }
+          if ($env:OUTPUT_MODE -ne 'img-only') {
+            $ipa = Join-Path $out "Naruto-Ultimate-Ninja-Storm-Connections-updated-with-DLC.ipa"
+            if (-not (Test-Path $ipa) -or (Get-Item $ipa).Length -eq 0) { throw "Builder reported success but no non-empty IPA at $ipa (see tree above)." }
+          }
       - name: Save compiled shader cache
         if: always() && steps.shader-cache.outcome == 'success'
         uses: actions/cache/save@v4
@@ -521,7 +571,7 @@ jobs:
           key: ${{ steps.shader-cache.outputs.cache-primary-key }}${{ steps.shader-cache.outputs.cache-hit == 'true' && format('-run{0}', github.run_id) || '' }}
       - name: Verify and collect RomFS IMG
         id: img
-        if: always()
+        if: always() && inputs.output_mode != 'ipa-only'
         shell: pwsh
         run: |
           $found = Get-ChildItem (Join-Path $env:RUNNER_TEMP "naruto-build") -Recurse -Filter RomFS.img -ErrorAction SilentlyContinue |
@@ -535,7 +585,7 @@ jobs:
           Get-PSDrive -Name C | Format-List
       - name: Collect IPA (builder may write outside naruto-output)
         id: collect-ipa
-        if: always()
+        if: always() && inputs.output_mode != 'img-only'
         shell: pwsh
         run: |
           $dest = Join-Path $env:RUNNER_TEMP "naruto-output/Naruto-Ultimate-Ninja-Storm-Connections-updated-with-DLC.ipa"
@@ -555,7 +605,7 @@ jobs:
           }
       - name: Verify IPA
         id: ipa
-        if: always()
+        if: always() && inputs.output_mode != 'img-only'
         shell: pwsh
         run: |
           $ipa = Join-Path $env:RUNNER_TEMP "naruto-output/Naruto-Ultimate-Ninja-Storm-Connections-updated-with-DLC.ipa"
@@ -589,7 +639,7 @@ jobs:
           compression-level: 0
           retention-days: 7
       - name: Report incomplete outputs after uploads
-        if: always() && (steps.build.outcome != 'success' || steps.ipa.outcome != 'success' || steps.img.outcome != 'success')
+        if: always() && (steps.build.outcome != 'success' || steps.assert-output.outcome != 'success' || (inputs.output_mode != 'img-only' && steps.ipa.outcome != 'success') || (inputs.output_mode != 'ipa-only' && steps.img.outcome != 'success'))
         shell: pwsh
         run: throw "Naruto Windows IPA/IMG build or verification was incomplete; any valid outputs were uploaded."
       - name: Upload diagnostics
