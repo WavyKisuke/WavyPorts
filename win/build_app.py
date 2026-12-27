@@ -222,8 +222,8 @@ def macho_sections(path):
             if 72 + nsects * 80 > cmdsize: die(f'{path}: truncated Mach-O section list')
             for i in range(nsects):
                 at = off + 72 + i * 80
-                sect = data[at:at + 16].split(b'\\0', 1)[0].decode('ascii', errors='replace')
-                seg = data[at + 16:at + 32].split(b'\\0', 1)[0].decode('ascii', errors='replace')
+                sect = data[at:at + 16].split(b'\0', 1)[0].decode('ascii', errors='replace')
+                seg = data[at + 16:at + 32].split(b'\0', 1)[0].decode('ascii', errors='replace')
                 found.add((seg, sect))
         off += cmdsize
     return found
@@ -242,8 +242,8 @@ def verify_embedded_sections(executable, modules, patched):
                     if int(line.split()[-1], 16): expected.append(('__TEXT', f'__dm{name}x2'))
                     break
     nro_table = Path(patched) / 'nro.tsv'
-    nros = [line.split('\\t', 1)[0] for line in nro_table.read_text(encoding='utf-8', errors='replace').splitlines()
-            if line.strip() and not line.startswith('#') and not line.startswith('refused\\t')] if nro_table.is_file() else []
+    nros = [line.split('\t', 1)[0] for line in nro_table.read_text(encoding='utf-8', errors='replace').splitlines()
+            if line.strip() and not line.startswith('#') and not line.startswith('refused\t')] if nro_table.is_file() else []
     if nros:
         expected.extend((('__TEXT', '__dm_nro_x0'), ('__DM_NRO_W', '__img'),
                          ('__TEXT', '__dm_nro_x1'), ('__DATA', '__dm_nro_tab')))
