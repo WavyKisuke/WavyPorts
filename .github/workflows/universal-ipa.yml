@@ -135,6 +135,7 @@ jobs:
       TITLE_ID: ${{ inputs.title_id }}
       PACKAGE_VERSION: ${{ inputs.package_version }}
       PREPARED_TAG: ${{ inputs.prepared_build_tag }}
+      REUSE_PREPARED_RUN_ID: ${{ inputs.reuse_prepared_run_id }}
       OUTPUT_NAME: ${{ inputs.output_name }}
       OUTPUT_MODE: ${{ inputs.output_mode }}
       PROD_KEYS_CONTENT: ${{ secrets.PROD_KEYS }}
@@ -163,7 +164,7 @@ jobs:
           "TITLE_ID=$($env:TITLE_ID.ToUpperInvariant())" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
           if ($env:PACKAGE_VERSION -notmatch '^v[0-9]+$') { throw "package_version must look like v0 or v524288." }
           if ($env:OUTPUT_NAME -notmatch '^[A-Za-z0-9._-]+$') { throw "output_name may only contain letters, numbers, dot, dash and underscore." }
-          if ([bool]$env:PREPARED_TAG -eq [bool]$env:PREPARED_URL) { throw "Give exactly one of prepared_build_tag (Ports release) or prepared_build_url (direct link)." }
+          if ($env:REUSE_PREPARED_RUN_ID -and $env:REUSE_PREPARED_RUN_ID -notmatch '^[0-9]+$') { throw "reuse_prepared_run_id must be a numeric run ID." }; if (($env:PREPARED_TAG -and $env:PREPARED_URL) -or (-not $env:PREPARED_TAG -and -not $env:PREPARED_URL -and -not $env:REUSE_PREPARED_RUN_ID)) { throw "Give exactly one of prepared_build_tag (Ports release) or prepared_build_url (direct link), or set reuse_prepared_run_id." }
           if ($env:PREPARED_TAG -and $env:PREPARED_TAG -notmatch '^[A-Za-z0-9._-]+$') { throw "prepared_build_tag contains unsupported characters." }
           if ($env:PREPARED_URL -and ($env:PREPARED_URL -notmatch '^https://[^/@\s]+(/[^\s]*)?$')) { throw "prepared_build_url must be an https link without embedded credentials." }
           # PORTS_TOKEN is still required with a direct link: the Apple
@@ -344,7 +345,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path $download,$stageDir | Out-Null
           $archive = Join-Path $download "Universal-Game-build.tar.zst"
           $kind = "tar.zst"
-          if ($env:PREPARED_URL) {
+          if ($env:PREPARED_URL -or $env:REUSE_PREPARED_RUN_ID) {
             # Direct link (or Drive share link): one archive file, kind
             # sniffed from magic bytes; the URL itself is never logged.
             # A cache/artifact hit in prepared-cache skips the download.
@@ -358,7 +359,7 @@ jobs:
               $kind = (Get-Content $cachedKindFile -Raw).Trim()
               "PREPARED_ARCHIVE_KIND=$kind" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
             } else {
-              python win/download_prepared.py --out $archive --github-env $env:GITHUB_ENV
+              if (-not $env:PREPARED_URL) { throw "reuse_prepared_run_id artifact prepared-archive-$env:TITLE_ID was not found in that run (expired?); give prepared_build_url instead." }; python win/download_prepared.py --out $archive --github-env $env:GITHUB_ENV
               if ($LASTEXITCODE -ne 0) { throw "Downloading the prepared archive from the direct link failed (see [download] lines above)." }
               $envFile = Get-Content $env:GITHUB_ENV
               $kind = (($envFile | Where-Object { $_ -match '^PREPARED_ARCHIVE_KIND=' } | Select-Object -Last 1) -split '=', 2)[1]
@@ -564,6 +565,7 @@ jobs:
       TITLE_ID: ${{ inputs.title_id }}
       PACKAGE_VERSION: ${{ inputs.package_version }}
       PREPARED_TAG: ${{ inputs.prepared_build_tag }}
+      REUSE_PREPARED_RUN_ID: ${{ inputs.reuse_prepared_run_id }}
       OUTPUT_NAME: ${{ inputs.output_name }}
       OUTPUT_MODE: ${{ inputs.output_mode }}
       PROD_KEYS_CONTENT: ${{ secrets.PROD_KEYS }}
@@ -592,8 +594,8 @@ jobs:
           echo "TITLE_ID=${TITLE_ID^^}" >> "$GITHUB_ENV"
           [[ "$PACKAGE_VERSION" =~ ^v[0-9]+$ ]] || { echo "::error::package_version must look like v0 or v524288."; exit 1; }
           [[ "$OUTPUT_NAME" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "::error::output_name may only contain letters, numbers, dot, dash and underscore."; exit 1; }
-          if { [ -n "$PREPARED_TAG" ] && [ -n "${PREPARED_URL:-}" ]; } || { [ -z "$PREPARED_TAG" ] && [ -z "${PREPARED_URL:-}" ]; }; then
-            echo "::error::Give exactly one of prepared_build_tag (Ports release) or prepared_build_url (direct link)."
+          if [ -n "${REUSE_PREPARED_RUN_ID:-}" ] && ! [[ "$REUSE_PREPARED_RUN_ID" =~ ^[0-9]+$ ]]; then echo "::error::reuse_prepared_run_id must be a numeric run ID."; exit 1; fi; if { [ -n "$PREPARED_TAG" ] && [ -n "${PREPARED_URL:-}" ]; } || { [ -z "$PREPARED_TAG" ] && [ -z "${PREPARED_URL:-}" ] && [ -z "${REUSE_PREPARED_RUN_ID:-}" ]; }; then
+            echo "::error::Give exactly one of prepared_build_tag (Ports release) or prepared_build_url (direct link), or set reuse_prepared_run_id."
             exit 1
           fi
           if [ -n "$PREPARED_TAG" ]; then
@@ -805,7 +807,7 @@ jobs:
 
           ARCHIVE="$DOWNLOAD_DIR/Universal-Game-build.tar.zst"
           KIND="tar.zst"
-          if [ -n "${PREPARED_URL:-}" ]; then
+          if [ -n "${PREPARED_URL:-}" ] || [ -n "${REUSE_PREPARED_RUN_ID:-}" ]; then
             # Direct link (or Drive share link): one archive file, kind
             # sniffed from magic bytes; the URL itself is never logged.
             # A cache/artifact hit in prepared-cache skips the download.
@@ -818,7 +820,7 @@ jobs:
               KIND=$(tr -d '[:space:]' < "$CACHED_KIND_FILE")
               echo "PREPARED_ARCHIVE_KIND=$KIND" >> "$GITHUB_ENV"
             else
-              python3 win/download_prepared.py --out "$ARCHIVE" --github-env "$GITHUB_ENV"
+              [ -n "${PREPARED_URL:-}" ] || { echo "::error::reuse_prepared_run_id artifact prepared-archive-$TITLE_ID was not found in that run (expired?); give prepared_build_url instead."; exit 1; }; python3 win/download_prepared.py --out "$ARCHIVE" --github-env "$GITHUB_ENV"
               KIND=$(grep '^PREPARED_ARCHIVE_KIND=' "$GITHUB_ENV" | tail -n 1 | cut -d= -f2)
             fi
             ARCHIVE_BYTES=$(stat -c%s "$ARCHIVE" 2>/dev/null || stat -f%z "$ARCHIVE")
@@ -1033,6 +1035,7 @@ jobs:
       TITLE_ID: ${{ inputs.title_id }}
       PACKAGE_VERSION: ${{ inputs.package_version }}
       PREPARED_TAG: ${{ inputs.prepared_build_tag }}
+      REUSE_PREPARED_RUN_ID: ${{ inputs.reuse_prepared_run_id }}
       OUTPUT_NAME: ${{ inputs.output_name }}
       OUTPUT_MODE: ${{ inputs.output_mode }}
       PROD_KEYS_CONTENT: ${{ secrets.PROD_KEYS }}
@@ -1066,7 +1069,7 @@ jobs:
           "TITLE_ID=$($env:TITLE_ID.ToUpperInvariant())" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
           if ($env:PACKAGE_VERSION -notmatch '^v[0-9]+$') { throw "package_version must look like v0 or v524288." }
           if ($env:OUTPUT_NAME -notmatch '^[A-Za-z0-9._-]+$') { throw "output_name may only contain letters, numbers, dot, dash and underscore." }
-          if ([bool]$env:PREPARED_TAG -eq [bool]$env:PREPARED_URL) { throw "Give exactly one of prepared_build_tag (Ports release) or prepared_build_url (direct link)." }
+          if ($env:REUSE_PREPARED_RUN_ID -and $env:REUSE_PREPARED_RUN_ID -notmatch '^[0-9]+$') { throw "reuse_prepared_run_id must be a numeric run ID." }; if (($env:PREPARED_TAG -and $env:PREPARED_URL) -or (-not $env:PREPARED_TAG -and -not $env:PREPARED_URL -and -not $env:REUSE_PREPARED_RUN_ID)) { throw "Give exactly one of prepared_build_tag (Ports release) or prepared_build_url (direct link), or set reuse_prepared_run_id." }
           if ($env:PREPARED_TAG -and $env:PREPARED_TAG -notmatch '^[A-Za-z0-9._-]+$') { throw "prepared_build_tag contains unsupported characters." }
           if ($env:PREPARED_URL -and ($env:PREPARED_URL -notmatch '^https://[^/@\s]+(/[^\s]*)?$')) { throw "prepared_build_url must be an https link without embedded credentials." }
           # PORTS_TOKEN is still required with a direct link: the Apple
@@ -1248,7 +1251,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path $download,$stageDir | Out-Null
           $archive = Join-Path $download "Universal-Game-build.tar.zst"
           $kind = "tar.zst"
-          if ($env:PREPARED_URL) {
+          if ($env:PREPARED_URL -or $env:REUSE_PREPARED_RUN_ID) {
             # Direct link (or Drive share link): one archive file, kind
             # sniffed from magic bytes; the URL itself is never logged.
             # A cache/artifact hit in prepared-cache skips the download.
@@ -1262,7 +1265,7 @@ jobs:
               $kind = (Get-Content $cachedKindFile -Raw).Trim()
               "PREPARED_ARCHIVE_KIND=$kind" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
             } else {
-              python win/download_prepared.py --out $archive --github-env $env:GITHUB_ENV
+              if (-not $env:PREPARED_URL) { throw "reuse_prepared_run_id artifact prepared-archive-$env:TITLE_ID was not found in that run (expired?); give prepared_build_url instead." }; python win/download_prepared.py --out $archive --github-env $env:GITHUB_ENV
               if ($LASTEXITCODE -ne 0) { throw "Downloading the prepared archive from the direct link failed (see [download] lines above)." }
               $envFile = Get-Content $env:GITHUB_ENV
               $kind = (($envFile | Where-Object { $_ -match '^PREPARED_ARCHIVE_KIND=' } | Select-Object -Last 1) -split '=', 2)[1]
@@ -1545,6 +1548,7 @@ jobs:
       TITLE_ID: ${{ inputs.title_id }}
       PACKAGE_VERSION: ${{ inputs.package_version }}
       PREPARED_TAG: ${{ inputs.prepared_build_tag }}
+      REUSE_PREPARED_RUN_ID: ${{ inputs.reuse_prepared_run_id }}
       OUTPUT_NAME: ${{ inputs.output_name }}
       OUTPUT_MODE: ${{ inputs.output_mode }}
       PROD_KEYS_CONTENT: ${{ secrets.PROD_KEYS }}
@@ -1580,8 +1584,8 @@ jobs:
           echo "TITLE_ID=${TITLE_ID^^}" >> "$GITHUB_ENV"
           [[ "$PACKAGE_VERSION" =~ ^v[0-9]+$ ]] || { echo "::error::package_version must look like v0 or v524288."; exit 1; }
           [[ "$OUTPUT_NAME" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "::error::output_name may only contain letters, numbers, dot, dash and underscore."; exit 1; }
-          if { [ -n "$PREPARED_TAG" ] && [ -n "${PREPARED_URL:-}" ]; } || { [ -z "$PREPARED_TAG" ] && [ -z "${PREPARED_URL:-}" ]; }; then
-            echo "::error::Give exactly one of prepared_build_tag (Ports release) or prepared_build_url (direct link)."
+          if [ -n "${REUSE_PREPARED_RUN_ID:-}" ] && ! [[ "$REUSE_PREPARED_RUN_ID" =~ ^[0-9]+$ ]]; then echo "::error::reuse_prepared_run_id must be a numeric run ID."; exit 1; fi; if { [ -n "$PREPARED_TAG" ] && [ -n "${PREPARED_URL:-}" ]; } || { [ -z "$PREPARED_TAG" ] && [ -z "${PREPARED_URL:-}" ] && [ -z "${REUSE_PREPARED_RUN_ID:-}" ]; }; then
+            echo "::error::Give exactly one of prepared_build_tag (Ports release) or prepared_build_url (direct link), or set reuse_prepared_run_id."
             exit 1
           fi
           if [ -n "$PREPARED_TAG" ]; then
@@ -1794,7 +1798,7 @@ jobs:
 
           ARCHIVE="$DOWNLOAD_DIR/Universal-Game-build.tar.zst"
           KIND="tar.zst"
-          if [ -n "${PREPARED_URL:-}" ]; then
+          if [ -n "${PREPARED_URL:-}" ] || [ -n "${REUSE_PREPARED_RUN_ID:-}" ]; then
             # Direct link (or Drive share link): one archive file, kind
             # sniffed from magic bytes; the URL itself is never logged.
             # A cache/artifact hit in prepared-cache skips the download.
@@ -1807,7 +1811,7 @@ jobs:
               KIND=$(tr -d '[:space:]' < "$CACHED_KIND_FILE")
               echo "PREPARED_ARCHIVE_KIND=$KIND" >> "$GITHUB_ENV"
             else
-              python3 win/download_prepared.py --out "$ARCHIVE" --github-env "$GITHUB_ENV"
+              [ -n "${PREPARED_URL:-}" ] || { echo "::error::reuse_prepared_run_id artifact prepared-archive-$TITLE_ID was not found in that run (expired?); give prepared_build_url instead."; exit 1; }; python3 win/download_prepared.py --out "$ARCHIVE" --github-env "$GITHUB_ENV"
               KIND=$(grep '^PREPARED_ARCHIVE_KIND=' "$GITHUB_ENV" | tail -n 1 | cut -d= -f2)
             fi
             ARCHIVE_BYTES=$(stat -c%s "$ARCHIVE" 2>/dev/null || stat -f%z "$ARCHIVE")
